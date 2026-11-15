@@ -1,0 +1,6 @@
+# 截圖工具的第三方套件，install-dependencies.ps1 照這份裝進 lib\
+# 版本固定成 lib 現在裝的，重灌或換電腦裝出來都一樣。要升級：改版本號 → 跑全部測試 → 分開提交。
+pillow==12.3.0
+obsws-python==1.8.0
+websocket-client==1.9.2
+comtypes==1.4.17

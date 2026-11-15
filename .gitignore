@@ -1,0 +1,35 @@
+# 截圖工具的版本紀錄只放「程式、測試、規格、設定範本」。下面這些不進版本紀錄：
+
+# 第三方套件和 ffmpeg（約 120 MB，由 install-dependencies.ps1 安裝）
+lib/
+bin/
+
+# 手動備份、封存、待刪（有了 git 之後不再需要新的手動備份）
+_備份/
+_封存/
+_待刪/
+
+# 測試輸出與交接證據（每次跑測試都會變）
+verify-output/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# 工具列執行時自己寫的檔：紀錄、心跳、位置、用量、學到的詞（含個人打字內容，絕對不進版本紀錄）
+打字校對紀錄.txt
+錯字學習狀態.json
+修正詞庫.json
+工具列黑盒子.txt
+工具列原生錯誤_*.txt
+工具列心跳_*.json
+重整紀錄.txt
+toolbar_pos.json
+AI用量.json
+看守紀錄.txt
+*.log
+
+# 金鑰與個人設定（本機設定.json 是這台電腦自己的路徑，每台一份）
+.env
+本機設定.json
+AI花費帳本.csv
+.claude/settings.local.json

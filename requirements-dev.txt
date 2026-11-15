@@ -1,0 +1,5 @@
+# 裝在系統 Python 的套件（不進 lib\）：測試、程式碼檢查
+# 安裝：python -m pip install --user -r requirements-dev.txt
+pytest==9.1.1
+ruff==0.17.5
+anthropic==2.3.0

@@ -1,0 +1,23 @@
+#!/bin/sh
+# 提交前跑全部測試。測試沒全過就擋下提交，不准用 --no-verify 跳過。
+# 只改文件、紀錄（.md 等）時不跑。啟用方式：git config core.hooksPath .githooks
+changed=$(git -c core.quotepath=off diff --cached --name-only --diff-filter=ACMR | grep -E '\.(py|pyw|ini|ps1|toml)$|requirements\.txt$')
+[ -z "$changed" ] && exit 0
+if python -m ruff --version >/dev/null 2>&1; then
+  if ! python -m ruff check . --output-format concise; then
+    echo "pre-commit：ruff 程式碼檢查沒過，提交已擋下（設定在 ruff.toml）"
+    exit 1
+  fi
+else
+  echo "pre-commit：這台沒裝 ruff，跳過程式碼檢查（安裝：python -m pip install --user -r requirements-dev.txt）"
+fi
+echo "pre-commit：有改到程式，跑全部測試（約 60 秒）……"
+mkdir -p verify-output
+python -m pytest tests -q -p no:cacheprovider > verify-output/latest-tests.txt 2>&1
+status=$?
+tail -n 3 verify-output/latest-tests.txt
+if [ $status -ne 0 ]; then
+  echo "pre-commit：測試沒全過，提交已擋下。詳細結果在 verify-output/latest-tests.txt"
+  exit 1
+fi
+exit 0

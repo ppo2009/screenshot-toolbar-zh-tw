@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -162,7 +163,8 @@ def latest_release(fetch=_http_get):
     pub = fetch(f"https://api.github.com/repos/{REPO}/commits/main").decode("ascii", "replace").strip()
     if len(pub) != 40 or any(c not in "0123456789abcdef" for c in pub):
         return None
-    info = _parse_release(fetch(f"https://raw.githubusercontent.com/{REPO}/{pub}/{RELEASE_FILE}"))
+    # 網址只能放英數：中文檔名要先編碼，不然送出時就出錯（實測踩到，假的 GitHub 測試一開始沒擋）
+    info = _parse_release(fetch(f"https://raw.githubusercontent.com/{REPO}/{pub}/{urllib.parse.quote(RELEASE_FILE)}"))
     if not info:
         return None
     return {**info, "公開提交": pub}

@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import tkinter as tk
+import urllib.parse
 import zipfile
 from unittest.mock import Mock
 
@@ -83,6 +84,8 @@ def fake_github(bare):
     calls = []
 
     def fetch(url):
+        assert url.isascii(), url  # 真的 urllib 送不出含中文的網址
+        url = urllib.parse.unquote(url)
         calls.append(url)
         if url.endswith("/commits/main"):
             return git(bare, "rev-parse", "main").encode()

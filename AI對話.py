@@ -10,6 +10,7 @@ import urllib.request
 
 import claude_ai  # AI 看圖（和文字修正共用）
 from PIL import Image
+from 螢幕視窗 import dark_title_bar_soon
 
 
 class ChatWindow(tk.Toplevel):
@@ -52,6 +53,7 @@ class ChatWindow(tk.Toplevel):
         self._build_input_bar()
         self.bind("<Escape>", lambda e: self.destroy())
         self._insert_msg("AI", initial_reply)
+        dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
         self.lift()
         self._entry.focus_set()
 

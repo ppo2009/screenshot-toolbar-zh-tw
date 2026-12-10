@@ -1,17 +1,21 @@
-"""工具列的黑盒子：記下每次啟動、怎麼結束、未處理的錯誤和原生當機（使用者：查工具列為什麼一直不見）。
+"""工具列的黑盒子：記下每次啟動、怎麼結束、未處理的錯誤和原生當機（董事長：查工具列為什麼一直不見）。
 
 分辨方式（看 工具列黑盒子.txt）：
 - 有「收到關閉訊息」→ 有人按 Alt+F4，或別的程式送關閉訊息；
 - 沒有關閉訊息，只有「視窗被關閉」→ 按了選單的「結束」或 ✕；
-- 下次啟動時寫「上次沒有留下結束紀錄」→ 被強制結束、原生當機、當機斷電或重開機。
+- 下次啟動時寫「上次沒有留下結束紀錄」→ 後面會接著查 Windows 系統紀錄的結果（2026-12-02）：
+  電腦關機或重開、電腦當機或斷電（都不是工具列的問題），或電腦沒關機＝工具列自己不見了（被強制結束或原生當機）。
 
 只記事件和記憶體用量，不記任何使用者內容。出錯也不能影響工具列本身。
 """
 import atexit
+import calendar
 import ctypes
 import faulthandler
 import json
 import os
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -45,6 +49,77 @@ def memory_mb() -> int:
     return -1
 
 
+# --- 上次沒留下結束紀錄：查 Windows 系統紀錄，說清楚是電腦關機、斷電，還是工具列自己不見（2026-12-02）-------------
+# 11/24～12/01 有 5 筆，每筆都要人工查系統事件：4 筆正常關機或重開、1 筆整台斷電，沒有一筆是工具列自己掉的
+GAP_UNKNOWN = "（被強制結束、原生當機、電腦當機斷電或重開機）"
+GAP_QUERY = ("*[System[((Provider[@Name='EventLog'] and (EventID=6006 or EventID=6008))"
+             " or (Provider[@Name='User32'] and EventID=1074)"
+             " or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41))"
+             " and TimeCreated[@SystemTime>='{since}']]]")
+CRASH_EVENTS = {41, 6008}  # 當機、斷電：要等下次開機才記，時間是開機時間
+SHUTDOWN_SLACK = 180  # 最後心跳到關機紀錄差幾秒內，算「工具列跟著關機結束」；心跳每 60 秒一次，實測差 28～40 秒
+
+
+def _utc_epoch(stamp):
+    return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def system_events_since(ts, run=subprocess.run):
+    """Windows 系統紀錄裡 ts（epoch 秒）之後的關機、當機事件 [(事件號, 時間)]，照時間先後；查不到回傳 None。
+    用內建的 wevtutil，一般使用者就能讀，實測 0.2 秒；不跳視窗，最多等 5 秒，不拖慢開機"""
+    since = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(ts))
+    try:
+        out = run(["wevtutil", "qe", "System", "/q:" + GAP_QUERY.format(since=since), "/c:20", "/f:xml"],
+                  capture_output=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    xml = out.stdout.decode("utf-8", "replace")
+    found = re.findall(r"<EventID[^>]*>(\d+)</EventID>.*?<TimeCreated SystemTime='([^']+)'", xml, re.S)
+    return sorted(((int(eid), _utc_epoch(stamp)) for eid, stamp in found), key=lambda e: e[1])
+
+
+def explain_gap(last_ts, events):
+    """接在「上次沒有留下結束紀錄」後面的說明；看最後一次心跳之後，系統紀錄的第一件事"""
+    if events is None:
+        return GAP_UNKNOWN
+    if not events:
+        return "：這段時間電腦沒有關機或當機紀錄，是工具列自己不見了（被強制結束或原生當機）"
+    kind, at = events[0]
+    when = time.strftime("%m/%d %H:%M:%S", time.localtime(at))
+    if kind in CRASH_EVENTS:
+        return f"：電腦當機或斷電（{when} 重新開機時記錄），工具列跟著結束，不是工具列的問題"
+    if at - last_ts <= SHUTDOWN_SLACK:
+        return f"：電腦在 {when} 關機或重開，工具列跟著結束，不是工具列的問題"
+    return f"：工具列先不見了，電腦到 {when} 才關機——是工具列自己不見（被強制結束或原生當機）"
+
+
+NATIVE_HEADS = ("Windows fatal exception", "Fatal Python")
+NATIVE_LIMIT = 40
+
+
+def native_excerpt(text, limit=NATIVE_LIMIT):
+    """最後一次原生例外的重點：例外代碼那行一定留著，再接碰到例外的那條執行緒（Current thread）。
+    原本只取整個檔最後 40 行，執行緒一多，最重要的代碼那行就被截掉（11/25 那筆就看不出是哪種例外，2026-12-02）"""
+    lines = text.rstrip().splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(NATIVE_HEADS)]
+    block = lines[starts[-1]:] if starts else lines
+    if len(block) <= limit:
+        return "\n".join(block)
+    keep = [block[0]]
+    current = next((i for i, line in enumerate(block) if line.startswith("Current thread")), None)
+    if current is not None:
+        keep.append("")
+        for line in block[current:]:
+            if not line.strip():
+                break
+            keep.append(line)
+    keep = keep[:limit - 1]
+    keep.append(f"（其他執行緒共 {len(block) - len(keep)} 行略過）")
+    return "\n".join(keep)
+
+
 class BlackBox:
     def __init__(self, name, log_path=LOG_FILE, beat_path=None):
         self.name, self.log_path = name, log_path
@@ -67,8 +142,8 @@ class BlackBox:
         try:
             tmp = self.beat_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"pid": os.getpid(), "time": time.strftime("%m/%d %H:%M:%S"), "mb": memory_mb(),
-                           "clean": clean}, f)
+                json.dump({"pid": os.getpid(), "time": time.strftime("%m/%d %H:%M:%S"), "ts": time.time(),
+                           "mb": memory_mb(), "clean": clean}, f)
             os.replace(tmp, self.beat_path)
         except OSError:
             pass
@@ -81,8 +156,9 @@ class BlackBox:
             last = None
         clean = bool(last and last.get("clean"))
         if last and not clean:
-            self.write(f"上次沒有留下結束紀錄：最後活著 {last.get('time')}，記憶體 {last.get('mb')} MB"
-                       "（被強制結束、原生當機、電腦當機斷電或重開機）")
+            ts = last.get("ts")  # 舊版心跳檔沒有 ts：照舊寫法，不去查
+            why = explain_gap(ts, system_events_since(ts)) if isinstance(ts, (int, float)) else GAP_UNKNOWN
+            self.write(f"上次沒有留下結束紀錄：最後活著 {last.get('time')}，記憶體 {last.get('mb')} MB{why}")
         self._report_native(clean or last is None)
 
     def _report_native(self, clean):
@@ -92,15 +168,14 @@ class BlackBox:
                 text = f.read()
         except OSError:
             return
-        heads = [line.strip() for line in text.splitlines() if line.startswith(("Windows fatal exception", "Fatal Python"))]
+        heads = [line.strip() for line in text.splitlines() if line.startswith(NATIVE_HEADS)]
         if not heads:
             return
         kinds = "、".join(sorted(set(heads)))
         if clean:
             self.write(f"上次執行期間有 {len(heads)} 次已被接住的原生例外（程式照常在跑，不是當機）：{kinds}")
         else:
-            last_lines = "\n".join(text.rstrip().splitlines()[-40:])
-            self.write(f"上次沒正常結束，最後的原生例外（共 {len(heads)} 次，可能跟結束有關）：\n{last_lines}")
+            self.write(f"上次沒正常結束，最後的原生例外（共 {len(heads)} 次，可能跟結束有關）：\n{native_excerpt(text)}")
 
     def start(self):
         self._check_last_run()

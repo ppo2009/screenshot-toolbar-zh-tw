@@ -1,4 +1,4 @@
-"""打字時自動改錯字（使用者 2026-11-04）：讀輸入框的字，停下來時看前後文，把選錯的同音字換掉。
+"""打字時自動改錯字（董事長 2026-11-04）：讀輸入框的字，停下來時看前後文，把選錯的同音字換掉。
 
 為什麼不直接記鍵盤：用注音時鍵盤只知道按了哪些注音鍵，不知道最後選了哪個字，所以讀輸入框。
 打過的字只放在記憶體；存檔的只有「錯字→正字」的配對，不存句子。密碼欄完全不讀。
@@ -23,7 +23,7 @@ import keys_win
 import 打字校對
 import 本機設定
 import 送出把關
-from process_win import tie_to_parent
+from process_win import release_job, tie_to_parent
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAUSE = 0.6             # 停手幾秒才檢查
@@ -68,6 +68,7 @@ class LocalModel:
         self.exe, self.model, self.port, self.clock = exe, model, port, clock
         self.proc = None
         self.job = None
+        self._job_lock = threading.Lock()  # 閒置檢查和下一次啟動可能同時叫 stop：同一個代號只能還一次
         self._start_lock = threading.Lock()
         self._idle_thread = None
         self.last_used = 0.0
@@ -138,7 +139,9 @@ class LocalModel:
             except OSError:
                 pass  # 已經結束了
             self.proc = None
-        self.job = None
+        with self._job_lock:
+            job, self.job = self.job, None
+        release_job(job)  # 原本只設成 None，代號要等工具列結束才還，模型每關一次多留一個（2026-12-02）
 
     def stop_if_idle(self, now=None):
         now = time.monotonic() if now is None else now
@@ -175,7 +178,7 @@ class TypingWatch:
         self.dirty = False
         self.changed_at = 0.0
         self.last_input = None
-        self.rejected = set()   # 使用者用 Ctrl+Z 退回的改法，之後不要再改一次
+        self.rejected = set()   # 董事長用 Ctrl+Z 退回的改法，之後不要再改一次
         self.undo_text = None   # 改字前的整段文字：字變回這樣就是被復原了
         self.undo_pairs = []
         self.committed_text = None  # 按 Enter 確定選字時輸入框裡的字

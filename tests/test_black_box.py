@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 import tkinter as tk
+from types import SimpleNamespace
 
 import pytest
 
@@ -140,6 +142,125 @@ def test_heartbeat_keeps_going(tmp_path):
     finally:
         del root.after
         root.destroy()
+
+
+def _dump(threads=6, frames=8, current=3):
+    """仿 faulthandler 的格式：例外代碼一行，接著每條執行緒一段，Current thread 夾在中間"""
+    lines = ["Windows fatal exception: code 0x80040155", ""]
+    for t in range(threads):
+        lines.append(("Current thread" if t == current else "Thread") + f" 0x{t:08x} [Thread-{t}] (most recent call first):")
+        lines += [f'  File "程式{t}.py", line {n} in 函式{t}_{n}' for n in range(frames)]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def test_long_native_dump_keeps_the_exception_code(tmp_path):
+    """11/25 09:47 那筆只留最後 40 行，最重要的例外代碼那行被截掉，看不出是哪一種例外（2026-12-02）"""
+    log = tmp_path / "log.txt"
+    box = 黑盒子.BlackBox("測試", str(log), str(tmp_path / "beat.json"))
+    with open(box.native_path, "w", encoding="utf-8") as f:
+        f.write("Windows fatal exception: code 0xc0000005\n\n舊的一次\n\n" + _dump())
+    box._report_native(clean=False)
+    text = log.read_text(encoding="utf-8")
+    assert "code 0x80040155" in text and "0xc0000005" not in text  # 最後那一次的代碼，不是更早那次
+    assert '程式3.py", line 0 in 函式3_0' in text and '程式3.py", line 7' in text  # 碰到例外的那條執行緒整段都在
+    assert len(text.splitlines()) <= 42
+
+
+def test_short_native_dump_is_kept_whole(tmp_path):
+    log = tmp_path / "log.txt"
+    box = 黑盒子.BlackBox("測試", str(log), str(tmp_path / "beat.json"))
+    with open(box.native_path, "w", encoding="utf-8") as f:
+        f.write(_dump(threads=2, frames=3, current=0))
+    box._report_native(clean=False)
+    text = log.read_text(encoding="utf-8")
+    assert "code 0x80040155" in text and '程式1.py", line 2' in text
+
+
+# --- 上次沒留下結束紀錄時，自己查系統紀錄說清楚原因（2026-12-02）-------------------------------------
+# 11/24～12/01 有 5 筆「上次沒有留下結束紀錄」，每筆都要人工查系統事件才知道：4 筆是正常關機或重開、1 筆是整台斷電，
+# 沒有一筆是工具列自己掉的。黑盒子應該自己說清楚，不要每次都寫「被強制結束、原生當機、電腦當機斷電或重開機」
+LAST = 1796092626.0  # 2026/12/01 10:37:06（台灣時間）＝ 02:37:06 UTC
+
+
+def test_gap_explained_as_shutdown_when_shutdown_follows_last_beat():
+    why = 黑盒子.explain_gap(LAST, [(1074, LAST + 40), (6006, LAST + 50)])  # 實測心跳到關機紀錄差 28～40 秒
+    assert "關機或重開" in why and "不是工具列的問題" in why
+
+
+def test_gap_explained_as_power_loss():
+    why = 黑盒子.explain_gap(LAST, [(41, LAST + 780), (6008, LAST + 815)])  # 斷電的紀錄要等下次開機才寫
+    assert "當機或斷電" in why and "不是工具列的問題" in why
+
+
+def test_gap_with_no_system_event_blames_the_toolbar():
+    assert "工具列自己不見了" in 黑盒子.explain_gap(LAST, [])
+
+
+def test_toolbar_gone_long_before_shutdown_is_not_excused():
+    """工具列 10:37 就不見、電腦到傍晚才關機：不能說成「跟著關機結束」"""
+    why = 黑盒子.explain_gap(LAST, [(1074, LAST + 6 * 3600)])
+    assert "工具列先不見了" in why and "不是工具列的問題" not in why
+
+
+def test_unknown_when_system_log_cannot_be_read():
+    assert 黑盒子.explain_gap(LAST, None) == 黑盒子.GAP_UNKNOWN
+
+
+SAMPLE_XML = ("<Event><System><Provider Name='EventLog'/><EventID Qualifiers='32768'>6006</EventID>"
+              "<TimeCreated SystemTime='2026-12-01T02:37:56.3192812Z'/></System></Event>"
+              "<Event><System><Provider Name='User32'/><EventID Qualifiers='32768'>1074</EventID>"
+              "<TimeCreated SystemTime='2026-12-01T02:37:46.7358554Z'/></System></Event>")
+
+
+def test_system_events_are_read_and_sorted():
+    calls = []
+
+    def run(args, **kw):
+        calls.append((args, kw))
+        return SimpleNamespace(returncode=0, stdout=SAMPLE_XML.encode("utf-8"))
+    events = 黑盒子.system_events_since(LAST, run=run)
+    assert events == [(1074, LAST + 40), (6006, LAST + 50)]
+    args, kw = calls[0]
+    assert args[:3] == ["wevtutil", "qe", "System"] and "2026-12-01T02:37:06" in args[3]
+    assert kw["creationflags"] & subprocess.CREATE_NO_WINDOW and kw["timeout"] <= 5  # 不跳視窗、不拖慢開機
+
+
+@pytest.mark.parametrize("run", [
+    lambda *a, **k: SimpleNamespace(returncode=5, stdout=b""),
+    lambda *a, **k: (_ for _ in ()).throw(OSError("沒有 wevtutil")),
+    lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("wevtutil", 5))])
+def test_system_events_failure_is_none(run):
+    assert 黑盒子.system_events_since(LAST, run=run) is None
+
+
+def test_next_start_writes_the_reason(tmp_path, monkeypatch):
+    log, beat = tmp_path / "log.txt", tmp_path / "beat.json"
+    beat.write_text(json.dumps({"clean": False, "time": "12/01 10:37:06", "mb": 91, "ts": LAST}), encoding="utf-8")
+    monkeypatch.setattr(黑盒子, "system_events_since", lambda ts: [(1074, ts + 40)])
+    黑盒子.BlackBox("測試", str(log), str(beat))._check_last_run()
+    text = log.read_text(encoding="utf-8")
+    assert "上次沒有留下結束紀錄：最後活著 12/01 10:37:06" in text and "不是工具列的問題" in text
+
+
+def test_old_heartbeat_without_time_stamp_keeps_old_wording(tmp_path, monkeypatch):
+    log, beat = tmp_path / "log.txt", tmp_path / "beat.json"
+    beat.write_text(json.dumps({"clean": False, "time": "x", "mb": 1}), encoding="utf-8")
+    monkeypatch.setattr(黑盒子, "system_events_since", lambda ts: 1 / 0)  # 不該去查
+    黑盒子.BlackBox("測試", str(log), str(beat))._check_last_run()
+    assert 黑盒子.GAP_UNKNOWN in log.read_text(encoding="utf-8")
+
+
+def test_heartbeat_has_time_stamp(tmp_path):
+    box = 黑盒子.BlackBox("測試", str(tmp_path / "log.txt"), str(tmp_path / "beat.json"))
+    box._save_beat()
+    assert abs(json.load(open(box.beat_path, encoding="utf-8"))["ts"] - time.time()) < 60
+
+
+@pytest.mark.integration
+def test_real_system_log_query_works():
+    """這台電腦真的查得到（查詢語法沒寫錯、不需要系統管理員）"""
+    assert isinstance(黑盒子.system_events_since(time.time() - 3600), list)
 
 
 def test_memory_reading_works():

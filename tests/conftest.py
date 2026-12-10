@@ -19,7 +19,7 @@ def _keep_real_logs_clean(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _keep_real_videos_clean(monkeypatch, tmp_path):
-    """測試錄的假影片不能進使用者真的「影片」資料夾（踩坑 60：測試替換錯對象時，假檔寫進了 C:\\Users\\ai\\Videos）"""
+    """測試錄的假影片不能進董事長真的「影片」資料夾（踩坑 60：測試替換錯對象時，假檔寫進了 C:\\Users\\ai\\Videos）"""
     import 錄影
     monkeypatch.setattr(錄影, "VIDEO_DIR", str(tmp_path / "Videos_保護"))
     # 編輯畫面另存新檔的預設資料夾也換掉，不讓測試碰到真的「圖片\截圖」（拆檔第 5 批）。

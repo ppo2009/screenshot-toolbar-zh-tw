@@ -25,7 +25,7 @@ function Invoke-ScreenshotDependencyInstall {
     param([string]$PythonPath, [string]$TargetPath,
           [string]$RequirementsPath = (Join-Path $PSScriptRoot 'requirements.txt'))
     $ErrorActionPreference = 'Continue'
-    # 照 requirements.txt 固定的版本裝，不裝最新版
+    # 照 requirements.txt 固定的版本裝，不裝最新版（保哥建議第 7 條）
     $installOutput = & $PythonPath -m pip install --quiet --disable-pip-version-check --target $TargetPath -r $RequirementsPath 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "套件下載或安裝失敗（代碼 $LASTEXITCODE），原有套件未變更。"

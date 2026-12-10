@@ -3,7 +3,7 @@ r"""YouTube 影片重點：複製影片網址 → Gemini API 直接看影片 →
 為什麼用 Gemini API：2026-10-25 實測用程式抓 YouTube 字幕被 YouTube 擋（HTTP 429），不繞過。
 Google 官方文件（ai.google.dev/gemini-api/docs/video-understanding）：可以直接傳 YouTube 網址，
 目前免費（預覽）、免費方案每天最多 8 小時影片、只限公開影片。
-金鑰：使用者自己在 Google AI Studio 建，放進本機設定的「金鑰檔」（預設是工具資料夾的 .env）一行 GEMINI_API_KEY=...（不要開帳單）。
+金鑰：董事長自己在 Google AI Studio 建，放進本機設定的「金鑰檔」（預設是工具資料夾的 .env）一行 GEMINI_API_KEY=...（不要開帳單）。
 筆記存本機設定的「YouTube筆記資料夾」（預設是 文件\YouTube筆記），原對話關掉也還在。
 """
 import datetime as dt

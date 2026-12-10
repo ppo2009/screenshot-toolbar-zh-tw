@@ -9,6 +9,7 @@ import tkinter as tk
 
 import clipboard_win  # 剪貼簿文字（不用 Tk 剪貼簿：在這台電腦會當掉）
 from PIL import Image, ImageEnhance, ImageOps, ImageStat
+from 螢幕視窗 import dark_title_bar_soon
 
 # 只放英文，Windows PowerShell 5.1 讀沒有 BOM 的檔案才不會出錯
 OCR_PS = r"""
@@ -95,6 +96,7 @@ class TextWindow(tk.Toplevel):
         self.copy_btn.pack(side="left")
         tk.Button(bar, text="關閉", command=self.destroy, font=("Microsoft JhengHei UI", 10)).pack(side="right")
         self.bind("<Escape>", lambda e: self.destroy())
+        dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
         self.lift()
         self.focus_force()
         if copied is None:

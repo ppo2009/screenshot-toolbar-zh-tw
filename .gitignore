@@ -1,5 +1,11 @@
 # 截圖工具的版本紀錄只放「程式、測試、規格、設定範本」。下面這些不進版本紀錄：
 
+# 另一個專案（有自己的 git，約 2 GB）和跟工具無關的資料夾
+ClaudeTabletHelper/
+電視輪播/
+App檢查/
+.archify/
+
 # 第三方套件和 ffmpeg（約 120 MB，由 install-dependencies.ps1 安裝）
 lib/
 bin/
@@ -24,6 +30,8 @@ __pycache__/
 工具列心跳_*.json
 重整紀錄.txt
 toolbar_pos.json
+版本.json
+_舊版/
 AI用量.json
 看守紀錄.txt
 *.log

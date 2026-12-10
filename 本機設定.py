@@ -24,6 +24,7 @@ DEFAULTS = MappingProxyType({
     "ffmpeg": "",            # bin\ffmpeg.exe 之外的備用位置
     "字幕Python": "",        # 裝了 faster-whisper 的 python.exe
     "字幕模型資料夾": "",
+    "自動發布": "",          # 填「是」＝這台提交後自動推上 GitHub 公開版（自動更新.py，只有開發這台要開）
 })
 
 

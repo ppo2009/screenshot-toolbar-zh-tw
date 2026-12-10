@@ -30,7 +30,7 @@ def test_minimized_toolbar_is_restored_without_focus_and_logged(monkeypatch):
     tb = SimpleNamespace(wm_frame=lambda: "0x1234")
     mod.Toolbar._restore_if_minimized(tb)
     assert ("ShowWindow", 0x1234, mod.SW_SHOWNOACTIVATE) in calls
-    assert mod.SW_SHOWNOACTIVATE == 4  # 4＝還原但不搶焦點；不能用 9（SW_RESTORE）或 deiconify，會搶走使用者正在打字的視窗
+    assert mod.SW_SHOWNOACTIVATE == 4  # 4＝還原但不搶焦點；不能用 9（SW_RESTORE）或 deiconify，會搶走董事長正在打字的視窗
     assert len(logs) == 1 and "最小化" in logs[0]
 
 

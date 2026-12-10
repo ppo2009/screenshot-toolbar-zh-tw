@@ -88,5 +88,5 @@ def test_exit_asks_first(monkeypatch):
 
 def test_menu_exit_uses_confirmation():
     src = open(os.path.join(HERE, "工具列.py"), encoding="utf-8").read()
-    assert 'self.menu.add_command(label="結束", command=self._confirm_exit)' in src
-    assert 'label="結束", command=self.destroy' not in src
+    assert 'm.add_command(label="✕ 結束", command=self._confirm_exit)' in src  # 選單 12/02 加圖示
+    assert 'command=self.destroy' not in src

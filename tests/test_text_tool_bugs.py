@@ -1,4 +1,4 @@
-"""文字修正其他功能的 BUG（使用者 2026-11-04：繼續查 BUG）"""
+"""文字修正其他功能的 BUG（董事長 2026-11-04：繼續查 BUG）"""
 import importlib.util
 import os
 import queue

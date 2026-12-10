@@ -29,7 +29,7 @@ def test_render_empty_ops():
     base = Image.new("RGB", (100, 100), color=(255, 0, 0))
     result = render_ops(base, [])
     assert result.size == base.size
-    assert list(result.getdata()) == list(base.getdata())
+    assert list(result.get_flattened_data()) == list(base.get_flattened_data())
 
 
 def test_render_rect_op():
@@ -38,7 +38,7 @@ def test_render_rect_op():
     ops = [{"kind": "rect", "box": (10, 10, 100, 100), "color": "#FF0000", "width": 2}]
     result = render_ops(base, ops)
     assert result.size == base.size
-    pixels = list(result.getdata())
+    pixels = list(result.get_flattened_data())
     red_count = sum(1 for r, g, b in pixels if r > 200 and g < 50 and b < 50)
     assert red_count > 0, "方框標注應在結果圖中留下紅色像素"
 
@@ -57,7 +57,7 @@ def test_render_pen_op():
     ops = [{"kind": "pen", "points": [(10, 10), (50, 50), (100, 10)],
             "color": "#0000FF", "width": 3}]
     result = render_ops(base, ops)
-    pixels = list(result.getdata())
+    pixels = list(result.get_flattened_data())
     blue_count = sum(1 for r, g, b in pixels if b > 200 and r < 50 and g < 50)
     assert blue_count > 0, "畫筆標注應在結果圖中留下藍色像素"
 
@@ -74,10 +74,10 @@ def test_render_arrow_op():
 def test_render_does_not_modify_original():
     """render_ops 不修改原圖（用 copy()）"""
     base = Image.new("RGB", (100, 100), color=(255, 255, 255))
-    original_pixels = list(base.getdata())
+    original_pixels = list(base.get_flattened_data())
     ops = [{"kind": "rect", "box": (0, 0, 50, 50), "color": "#FF0000", "width": 3}]
     render_ops(base, ops)
-    assert list(base.getdata()) == original_pixels, "render_ops 不應修改傳入的原圖"
+    assert list(base.get_flattened_data()) == original_pixels, "render_ops 不應修改傳入的原圖"
 
 
 def test_arrow_head_tip_at_endpoint():

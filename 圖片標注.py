@@ -47,12 +47,43 @@ def _dist_to_segment(px, py, ax, ay, bx, by):
     return math.hypot(px - ax - t * dx, py - ay - t * dy)
 
 
+STEP_RADIUS = {3: 16, 6: 24, 12: 36}  # 編號圓圈半徑（圖像像素），跟著細、中、粗
+MIN_STEP_RADIUS = 8
+
+
+def step_op_bbox(op):
+    """編號圓圈的範圍（pos 是圓心）"""
+    x, y = op["pos"]
+    r = op["r"]
+    return (x - r, y - r, x + r, y + r)
+
+
+def next_step_number(ops):
+    """下一個編號：接著現有最大的往下編，刪掉中間的也不會撞號"""
+    return max((op["n"] for op in ops if op["kind"] == "step"), default=0) + 1
+
+
+def _draw_step(d, op):
+    """實心圓圈＋置中數字；深色圓配白字、淺色圓配黑字，外圈用反差色描邊，放在什麼底色上都看得清楚"""
+    c, r = op["color"], op["r"]
+    dark = sum(int(c[i:i + 2], 16) for i in (1, 3, 5)) < 384
+    ink = "#FFFFFF" if dark else "#000000"
+    d.ellipse(step_op_bbox(op), fill=c, outline=ink, width=max(2, round(r / 10)))
+    d.text(op["pos"], str(op["n"]), fill=ink, font=load_font(step_font_size(op)), anchor="mm")
+
+
+def step_font_size(op):
+    """一位數字大一點；兩位數起照位數縮小，總寬跟兩位數差不多，三位數也不會壓到外圈（審查 2026-11-24）"""
+    digits = len(str(op["n"]))
+    return round(op["r"] * (1.2 if digits == 1 else 1.9 / digits))
+
+
 MOSAIC_BLOCK = 12
 MOSAIC_BRUSH = 6  # 馬賽克筆的粗細＝線寬 × 這個倍數（細 18、中 36、粗 72 像素），才蓋得住一行字
 
 
 def paint_mosaic(img, points, width):
-    """馬賽克筆：像畫筆一樣塗過哪裡，哪裡就變馬賽克（使用者 2026-11-04）"""
+    """馬賽克筆：像畫筆一樣塗過哪裡，哪裡就變馬賽克（董事長 2026-11-04）"""
     brush = width * MOSAIC_BRUSH
     xs, ys = [p[0] for p in points], [p[1] for p in points]
     left, top = max(0, int(min(xs)) - brush), max(0, int(min(ys)) - brush)
@@ -95,6 +126,8 @@ def render_ops(base, ops):
             rgb = tuple(int(op["color"][i:i + 2], 16) for i in (1, 3, 5))
             ImageDraw.Draw(layer).line(op["points"], fill=rgb + (110,), width=op["width"] * 3, joint="curve")
             img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+        elif kind == "step":
+            _draw_step(ImageDraw.Draw(img), op)
         else:
             d = ImageDraw.Draw(img)
             c, w = op["color"], op.get("width", 1)  # 文字沒有線寬

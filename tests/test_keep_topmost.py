@@ -1,4 +1,5 @@
-"""工具列背景置頂計時器測試：每 10 秒補一次 -topmost，不可 lift()／focus_force() 搶焦點（不需要顯示器）"""
+"""工具列背景置頂計時器測試：每 10 秒補一次 -topmost，不可 lift()／focus_force() 搶焦點（不需要顯示器）
+初稿由 BuildSchool GPT-6-思考 產生（S4，J 管理員轉交），2026-10-28 審過後納入。"""
 import importlib.util
 import os
 import sys

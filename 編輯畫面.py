@@ -10,11 +10,11 @@ from tkinter import filedialog
 import claude_ai  # AI 看圖、改圖（和文字修正共用）
 from PIL import Image, ImageTk
 from AI對話 import AI_IMAGE_MAX_SIDE, ChatWindow, image_to_ai_png
-from 圖片標注 import (MIN_OP_SIZE, MOSAIC_BRUSH, _dist_to_segment, apply_ai_actions, quick_edit_actions, render_ops,
-                      scale_ai_ops, text_op_bbox)
+from 圖片標注 import (MIN_OP_SIZE, MIN_STEP_RADIUS, MOSAIC_BRUSH, STEP_RADIUS, _dist_to_segment, apply_ai_actions,
+                      next_step_number, quick_edit_actions, render_ops, scale_ai_ops, step_op_bbox, text_op_bbox)
 from 工具紀錄 import log
 from 文字辨識 import TextWindow, run_ocr_async
-from 螢幕視窗 import cursor_monitor_info, monitor_dpi_at_cursor, window_frame_heights
+from 螢幕視窗 import cursor_monitor_info, dark_title_bar_soon, monitor_dpi_at_cursor, window_frame_heights
 
 user32 = ctypes.windll.user32
 SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "截圖")  # 截圖自動存檔、另存新檔的預設資料夾
@@ -26,7 +26,7 @@ SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "截圖")  # 截圖
 class Editor(tk.Toplevel):
     BG, FG, HOVER, ACTIVE = "#2b2b2b", "#e6e6e6", "#3a3a3a", "#06C755"
     TOOLS = [("select", "↖ 選取"), ("pen", "✏ 畫筆"), ("marker", "🖍 螢光筆"), ("rect", "□ 方框"),
-             ("arrow", "➜ 箭頭"), ("text", "T 文字"), ("mosaic", "▦ 馬賽克")]
+             ("arrow", "➜ 箭頭"), ("text", "T 文字"), ("step", "① 編號"), ("mosaic", "▦ 馬賽克")]
     COLORS = ["#FF3B30", "#FFCC00", "#06C755", "#0A84FF", "#000000", "#FFFFFF"]
     WIDTHS = [("細", 3), ("中", 6), ("粗", 12)]
     TEXT_SIZES = {3: 22, 6: 34, 12: 52}
@@ -36,7 +36,7 @@ class Editor(tk.Toplevel):
         self.on_done = on_done
         self.base = img.convert("RGB")
         self.ops = []
-        self.tool, self.color, self.width = "rect", self.COLORS[0], 6  # 預設方框（使用者 2026-11-04）
+        self.tool, self.color, self.width = "rect", self.COLORS[0], 6  # 預設方框（董事長 2026-11-04）
         self.cur = None      # 正在拖曳的這一筆
         self.temp = None     # 拖曳時畫在畫布上的預覽
         self.selected_idx = None        # 選取工具：目前選中的 op index
@@ -72,6 +72,7 @@ class Editor(tk.Toplevel):
         self.set_width(self.width)
         self.redraw()
         self._place_window(work, ww, wh)
+        dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
 
     def _build_tool_row(self, font):
         """第一排：畫筆、方框等工具，文字擷取，AI 看圖"""
@@ -308,7 +309,12 @@ class Editor(tk.Toplevel):
                 self.update_idletasks()  # 等舊 widget 完全清除後再建新的
             self._start_inline_text(e.x, e.y, p)
             return
-        self.cur = {"kind": self.tool, "start": p, "points": [p], "color": self.color, "width": self.width}
+        if self.tool == "step":  # 點一下就放下一個號碼，不用拖
+            self.ops.append({"kind": "step", "pos": p, "n": next_step_number(self.ops), "color": self.color,
+                             "r": STEP_RADIUS[self.width]})
+            self.redraw()
+            return
+        self.cur ={"kind": self.tool, "start": p, "points": [p], "color": self.color, "width": self.width}
 
     def drag(self, e):
         if self.tool == "select":
@@ -435,8 +441,8 @@ class Editor(tk.Toplevel):
                 x0, y0, x1, y1 = op["box"]
                 if x0 - THRESH <= px <= x1 + THRESH and y0 - THRESH <= py <= y1 + THRESH:
                     return i
-            elif kind == "text":
-                x0, y0, x1, y1 = text_op_bbox(op)
+            elif kind in ("text", "step"):
+                x0, y0, x1, y1 = text_op_bbox(op) if kind == "text" else step_op_bbox(op)
                 if x0 - THRESH <= px <= x1 + THRESH and y0 - THRESH <= py <= y1 + THRESH:
                     return i
             elif kind == "arrow":
@@ -460,6 +466,8 @@ class Editor(tk.Toplevel):
             return op["box"]
         elif kind == "text":
             return text_op_bbox(op)
+        elif kind == "step":
+            return step_op_bbox(op)
         elif kind == "arrow":
             x0, y0, x1, y1 = op["line"]
             return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -478,7 +486,7 @@ class Editor(tk.Toplevel):
         if kind in ("rect", "mosaic"):
             x0, y0, x1, y1 = op["box"]
             op["box"] = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
-        elif kind == "text":
+        elif kind in ("text", "step"):
             tx, ty = op["pos"]
             op["pos"] = (tx + dx, ty + dy)
         elif kind == "arrow":
@@ -529,6 +537,9 @@ class Editor(tk.Toplevel):
                 op["pos"] = (tx + dx, ty)
             if 'n' in handle:
                 op["pos"] = (op["pos"][0], op["pos"][1] + dy)
+        elif kind == "step":  # 圓心不動，往外拉變大、往內拉變小
+            grow = {"se": dx + dy, "nw": -dx - dy, "ne": dx - dy, "sw": -dx + dy}[handle] / 2
+            op["r"] = max(MIN_STEP_RADIUS, round(op["r"] + grow))
         elif kind == "arrow":
             x0, y0, x1, y1 = op["line"]
             if handle in ('nw', 'sw'): x0 += dx; y0 += dy

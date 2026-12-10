@@ -1,4 +1,4 @@
-"""送出前把關：實測使用者按 Enter 確定後不到 0.8 秒就送出，字要在這之前改好；Enter 絕對不能不見"""
+"""送出前把關：實測董事長按 Enter 確定後不到 0.8 秒就送出，字要在這之前改好；Enter 絕對不能不見"""
 import os
 import sys
 import threading
@@ -384,7 +384,7 @@ def test_running_out_of_time_uses_dictionary_only(monkeypatch):
 
 
 def test_fix_before_send_is_not_mistaken_for_undo():
-    """實機抓到的 BUG：改完一次「依職」就被當成使用者退回，之後同一個錯字都不改"""
+    """實機抓到的 BUG：改完一次「依職」就被當成董事長退回，之後同一個錯字都不改"""
     ui, sent, gate, watch = setup()
     show(ui, watch, "")
     show(ui, watch, SENT, composing=True)

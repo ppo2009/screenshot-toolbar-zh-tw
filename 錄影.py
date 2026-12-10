@@ -180,6 +180,11 @@ class RegionRecorder:
         self._audio_factory = audio_factory or loopback_audio.LoopbackRecorder
         self.audio = None
         self.mic = None  # 這次有沒有錄到麥克風（名稱）
+        self._job = None  # 正在錄的 ffmpeg 綁在工具列身上的代號；錄完要還（process_win.release_job）
+
+    def _release_job(self):
+        job, self._job = self._job, None
+        process_win.release_job(job)
 
     def is_recording(self):
         return self.proc is not None and self.proc.poll() is None
@@ -188,6 +193,8 @@ class RegionRecorder:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:
             raise RecordError("找不到 ffmpeg")
+        if not self.is_recording():  # 上一支沒走到 stop 就結束的話，代號還留著；正在錄的絕對不能還（還了就被砍掉）
+            self._release_job()
         os.makedirs(VIDEO_DIR, exist_ok=True)
         stamp = datetime.now().strftime("%Y-%m-%d %H-%M-%S")
         self.path = os.path.join(VIDEO_DIR, f"{name}_{stamp}.mp4")
@@ -208,15 +215,16 @@ class RegionRecorder:
                         proc = self._popen(region_record_args(ffmpeg, region, self._tmp_video, encoder, self.mic),
                                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err,
                                            creationflags=subprocess.CREATE_NO_WINDOW)
-                    self._job = process_win.tie_to_parent(proc)  # 工具列不見時，錄影不能在背景一直跑到硬碟滿
+                    job = process_win.tie_to_parent(proc)  # 工具列不見時，錄影不能在背景一直跑到硬碟滿
                     try:
                         proc.wait(timeout=1.0)  # 1 秒內就結束＝啟動失敗（例如沒有 NVIDIA 編碼器），換下一種
                     except subprocess.TimeoutExpired:
-                        self.proc = proc
+                        self.proc, self._job = proc, job
                         if mic and not self.mic:
                             log(f"麥克風「{mic}」打不開，這次沒錄到說話聲")
                         self._write_note()
                         return self.path
+                    process_win.release_job(job)  # 這種沒開成、程序已經結束：代號馬上還
         except Exception:
             self._stop_audio()  # 開到一半出錯：錄音不能留在背景繼續寫檔
             raise
@@ -265,6 +273,7 @@ class RegionRecorder:
             proc.communicate(b"q", timeout=STOP_WAIT)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             proc.kill()
+        self._release_job()  # ffmpeg 已經收尾或被砍掉，代號可以還了
         audio = self._stop_audio()
         temps = (self._tmp_video, self._tmp_audio, self._tmp_log, self._tmp_note)
         if not os.path.isfile(self._tmp_video) or os.path.getsize(self._tmp_video) == 0:

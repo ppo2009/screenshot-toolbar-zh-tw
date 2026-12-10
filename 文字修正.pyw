@@ -31,10 +31,11 @@ import keys_win  # noqa: E402  剪貼簿序號
 import 打字校對  # noqa: E402  分辨詞庫裡哪些詞看到就能改
 import 打字監看  # noqa: E402  打字時看前後文自動改錯字
 import 錯字學習  # noqa: E402  自動記錄打錯的字，通過把關就補進詞庫
+from 螢幕視窗 import dark_title_bar_soon  # noqa: E402  深色標題列
 
 DICT_FILE = os.path.join(HERE, "修正詞庫.json")
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
-# 原地處理（使用者 2026-10-25：打完字、還沒送出就潤稿）：Ctrl+Alt+字母
+# 原地處理（董事長 2026-10-25：打完字、還沒送出就潤稿）：Ctrl+Alt+字母
 INPLACE_HOTKEYS = {11: (0x52, "潤稿"), 12: (0x45, "改錯字"), 13: (0x46, "改寫正式")}  # R、E、F
 
 user32 = ctypes.windll.user32
@@ -265,6 +266,7 @@ class DictEditor(tk.Toplevel):
         sw, sh = screen_size()
         w, h = min(scaled(self, 500), sw - 80), min(scaled(self, 460), sh - 120)
         self.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
 
     def _save(self):
         new_rules, bad = parse_dict_lines(self.box.get("1.0", "end"))
@@ -318,6 +320,7 @@ class ResultWindow(tk.Toplevel):
         close.pack(side="right")
         close.bind("<Button-1>", lambda e: self.destroy())
         self.bind("<Escape>", lambda e: self.destroy())
+        dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
 
     def _copy(self):
         copy_final_text(self.text, self._watcher)
@@ -360,7 +363,7 @@ class TextPanel(tk.Frame):
         self._ui_q = queue.Queue()      # 背景執行緒要改畫面時，把函式丟進來由主執行緒執行
         self._ai_busy = False
 
-        # 使用者 2026-11-04：手動的拿掉，沒空用，要就自動。工具列不放按鈕；這個標籤只用來顯示 AI 處理中，不會出現在畫面上
+        # 董事長 2026-11-04：手動的拿掉，沒空用，要就自動。工具列不放按鈕；這個標籤只用來顯示 AI 處理中，不會出現在畫面上
         self.ai_btn = tk.Label(self, text="", bg=self.BG, fg=self.FG, font=font)
 
         # 啟動元件

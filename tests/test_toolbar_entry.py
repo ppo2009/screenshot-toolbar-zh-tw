@@ -1,4 +1,4 @@
-"""工具列本體搬到可以 import 的 工具列.py，截圖.pyw 只剩啟動入口（2026-11-15）"""
+"""工具列本體搬到可以 import 的 工具列.py，截圖.pyw 只剩啟動入口（保哥建議第 5 條，2026-11-15）"""
 import os
 import runpy
 import sys

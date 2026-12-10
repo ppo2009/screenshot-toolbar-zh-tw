@@ -1,0 +1,10 @@
+#!/bin/sh
+# 提交後自動推上 GitHub 公開版（自動更新.py；董事長 2026-12-10 改用 GitHub）。
+# 能走到這裡代表 pre-commit 的全部測試已經過了。只在 main、而且這次有改到程式時才傳；
+# 本機設定.json 的「自動發布」沒填「是」就什麼都不做。上傳失敗只印出來，不影響這次提交，下次提交會再傳。
+branch=$(git rev-parse --abbrev-ref HEAD)
+[ "$branch" = "main" ] || exit 0
+changed=$(git -c core.quotepath=off diff-tree --no-commit-id --name-only -r HEAD | grep -E '\.(py|pyw|ini|ps1|toml|bat|vbs)$|requirements\.txt$|規格\.md$|說明\.txt$')
+[ -z "$changed" ] && exit 0
+python 自動更新.py 發布 || echo "post-commit：自動上傳沒做成（詳見上一行），下次提交會再傳"
+exit 0

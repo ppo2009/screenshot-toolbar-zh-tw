@@ -1,12 +1,13 @@
 """LINE 風格的截圖小工具（Windows）：工具列本體。啟動入口是旁邊的 截圖.pyw（只呼叫 main()）；
-這支是一般的 .py，可以直接 import 工具列（2026-11-15 從 截圖.pyw 搬過來）
+這支是一般的 .py，可以直接 import 工具列（2026-11-15 從 截圖.pyw 搬過來，保哥建議第 5 條）
 
 - 桌面浮動小工具列：「截圖」按鈕 + ▾ 下拉選單
 - 全域快捷鍵 Ctrl+Shift+S（同 LINE 電腦版）
 - Ctrl+Shift+A：直接截滑鼠所在的整個螢幕，不跳畫面（遊戲中用，嗶一聲代表成功）
 - 拖曳選取範圍 → 自動複製到剪貼簿，並存成 PNG 到「圖片\\截圖」
 - Esc 或滑鼠右鍵取消
-- 「⏺ 錄影」/ Ctrl+Shift+R：遙控 OBS 開始／停止錄影（OBS 沒開會自動在背景開啟）
+- 「⏺ 錄影」/ Ctrl+Shift+R：用 ffmpeg 錄畫面＋電腦聲音（10/30 起不用 OBS，它在這台電腦抓不到畫面）
+- 工作列不放按鈕，右下角系統匣有剪刀圖示：左鍵截圖、右鍵小選單（系統匣.py，2026-12-08）
 - 「🔄 重整」/ Ctrl+Shift+F5：先問過你，再把 Claude、Codex 完整關掉重開（MOD、技能、對話都會重新載入）
 """
 import ctypes
@@ -48,6 +49,9 @@ import 選取畫面  # noqa: E402, F401  框選範圍的全螢幕遮罩
 from 選取畫面 import Selector  # noqa: E402
 import 編輯畫面  # noqa: E402, F401  截圖後的編輯畫面
 from 編輯畫面 import SAVE_DIR, Editor  # noqa: E402  SAVE_DIR 定義在那裡（編輯畫面另存新檔也要用）
+from 釘圖 import PinWindow  # noqa: E402  框完的「📌 釘圖」
+from 系統匣 import TrayIcon  # noqa: E402  右下角隱藏圖示區的截圖圖示
+import 自動更新  # noqa: E402  GitHub 自動上傳、自動更新
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -272,11 +276,16 @@ def quiet_beep(frequency, duration=0):
 # --- 文字擷取：搬到 文字辨識.py；AI 看圖對話、讀網頁：搬到 AI對話.py（2026-11-14 拆檔第 3 批）---
 
 
-# 工具列只留剪刀（使用者 2026-11-04）：截字、翻譯、白話、錄影都在框完後的工具排裡
+# 工具列只留剪刀（董事長 2026-11-04）：截字、翻譯、白話、錄影都在框完後的工具排裡
 TOOLBAR_ROWS = [["btn"]]
 # 這些平常藏起來，有事才出現：錄影中要看秒數、按停止；截字和 AI 處理中要看得到進度
 STATUS_BUTTONS = ["rec_btn", "ocr_btn", "trans_btn", "explain_btn"]
 AI_BUTTON_TEXT = {"翻譯": "🌐 翻譯", "白話解釋": "💬 白話"}  # 工具列一鍵 AI 按鈕：模式 → 按鈕上的字
+# ▾ 選單的顏色：跟工具列同一套深色；滑過去的那一項用 ⚡ 的深綠，勾選記號用亮綠
+MENU_COLORS = {"background": "#2b2b2b", "foreground": "#e6e6e6", "activeBackground": "#166534",
+               "activeForeground": "#ffffff", "selectColor": "#22c55e", "disabledForeground": "#777777",
+               "relief": "flat", "activeBorderWidth": 0}
+TOOLBAR_BORDER = "#4a4a4a"  # 工具列外圍一圈細框：深色桌布、深色視窗前面也看得出邊界
 
 # --- 截圖後的編輯畫面：搬到 編輯畫面.py（2026-11-14 拆檔第 5 批）--------------------
 
@@ -291,8 +300,12 @@ class Toolbar(tk.Tk):
         self._font_scaling = float(self.tk.call("tk", "scaling"))  # 工具列的字是照這個縮放排的（踩坑 34）
         self.title("截圖")
         self.overrideredirect(True)
+        # 明講是小工具視窗，工作列才不會有按鈕（入口改放系統匣）。無框視窗本來也算，但每次截圖調透明度（-alpha）
+        # Tk 會重設視窗樣式把這個標記洗掉，第一次截圖後工作列就冒出「截圖」按鈕（2026-12-08 實測，踩坑 76）
+        self.attributes("-toolwindow", True)
         self.attributes("-topmost", True)
-        self.configure(bg=self.BG)
+        self.configure(bg=self.BG, highlightthickness=1, highlightbackground=TOOLBAR_BORDER,
+                       highlightcolor=TOOLBAR_BORDER)
         self.hide_on_capture = tk.BooleanVar(value=True)
         self.save_file = tk.BooleanVar(value=True)
         self.edit_next = False  # 這次框選完要不要開編輯視窗（只有選單「截圖後編輯」會設成 True）
@@ -322,7 +335,7 @@ class Toolbar(tk.Tk):
 
     def _build_buttons(self, font):
         """工具列上的按鈕：平常只看得到 ✂ 和 ▾，錄影秒數、截字和 AI 處理中的按鈕有事才出現"""
-        # 兩排：上排 截圖／截字／翻譯，下排 白話／⚡／錄影；把手與 ▾ 跨兩排（使用者 2026-10-30，一排太長會超出螢幕）
+        # 兩排：上排 截圖／截字／翻譯，下排 白話／⚡／錄影；把手與 ▾ 跨兩排（董事長 2026-10-30，一排太長會超出螢幕）
         self.grip = tk.Label(self, text="⋮⋮", bg=self.BG, fg="#555", font=("Segoe UI", 10), cursor="fleur")
         self.grip.grid(row=0, column=0, padx=(6, 2), sticky="ns")
         self.body = tk.Frame(self, bg=self.BG)
@@ -330,7 +343,7 @@ class Toolbar(tk.Tk):
         self.btn = tk.Label(self.body, text="✂ 截圖", bg=self.BG, fg=self.FG, font=font, padx=8, pady=4, cursor="hand2")
         # 截字：框好就直接辨識文字並複製，不用先進編輯視窗再框一次
         self.ocr_btn = tk.Label(self.body, text="🔤 截字", bg=self.BG, fg=self.FG, font=font, padx=8, pady=4, cursor="hand2")
-        # 翻譯、白話：框好直接送 AI，不用先按 ⚡ 再挑模式（使用者 2026-10-30）
+        # 翻譯、白話：框好直接送 AI，不用先按 ⚡ 再挑模式（董事長 2026-10-30）
         self.trans_btn = tk.Label(self.body, text=AI_BUTTON_TEXT["翻譯"], bg=self.BG, fg=self.FG, font=font, padx=8, pady=4, cursor="hand2")
         self.explain_btn = tk.Label(self.body, text=AI_BUTTON_TEXT["白話解釋"], bg=self.BG, fg=self.FG, font=font, padx=8, pady=4, cursor="hand2")
         self.quick_ai_btn = tk.Label(self.body, text="⚡", bg="#22c55e", fg="#ffffff",
@@ -375,31 +388,40 @@ class Toolbar(tk.Tk):
             w.bind("<B1-Motion>", self._drag_move)
 
     def _build_menu(self):
-        """按 ▾ 跳出的選單"""
-        self.menu = tk.Menu(self, tearoff=0, font=("Microsoft JhengHei UI", 10))
-        self.menu.add_command(label="截圖（直接複製）　Ctrl+Shift+S", command=self.capture)
-        self.menu.add_command(label="截圖後編輯（畫筆、AI 改圖）", command=lambda: self.capture(edit=True))
-        self.menu.add_command(label="截字（框選後直接複製文字）", command=lambda: self.capture(ocr=True))
-        self.menu.add_command(label="⏱ 3 秒後截圖（先打開選單）　右鍵按 ✂", command=self.capture_later)
-        self.menu.add_command(label="全螢幕（遊戲用）　Ctrl+Shift+A", command=self.capture_full)
-        self.menu.add_command(label="圈選範圍錄影（再按一次停止）", command=self.record_button)
-        self.menu.add_command(label="錄整個畫面／停止　Ctrl+Shift+R", command=self.toggle_record)
-        self.menu.add_command(label="重開 Claude＋Codex　Ctrl+Shift+F5", command=self.reload_ai)
-        self.menu.add_command(label="只重開 Claude", command=lambda: self.reload_ai(("Claude",)))
-        self.menu.add_command(label="只重開 Codex", command=lambda: self.reload_ai(("Codex",)))
-        self.menu.add_separator()
-        self.menu.add_checkbutton(label="截圖時隱藏此工具列", variable=self.hide_on_capture)
-        self.menu.add_checkbutton(label="同時存成 PNG 檔", variable=self.save_file)
-        self.menu.add_checkbutton(label="錄完自動加中文字幕", variable=self.auto_subtitle)
-        self.menu.add_command(label="開啟截圖資料夾", command=self.open_folder)
-        self.menu.add_command(label="開啟影片資料夾", command=lambda: os.startfile(VIDEO_DIR))
-        self.menu.add_separator()
-        self.menu.add_command(label="🌐 讀網頁並摘要", command=self.read_webpage)
-        self.menu.add_separator()
+        """按 ▾ 跳出的選單：截圖、錄影、工具、設定、工具列本身分組；快捷鍵放右邊那一欄（2026-12-02 整理，
+        原本 19 項幾乎一長串沒分組，快捷鍵用全形空白塞在名稱後面對不齊）"""
+        font = ("Microsoft JhengHei UI", 10)
+        # 深色選單（2026-12-08，董事長：「更新 UI 一下」）：原本白底，跟深色工具列、Windows 深色模式不搭。
+        # 用選項資料庫設，文字修正的子選單、之後新增的選單也一起變深色
+        for key, value in MENU_COLORS.items():
+            self.option_add(f"*Menu.{key}", value)
+        m = self.menu = tk.Menu(self, tearoff=0, font=font)
+        m.add_command(label="✂ 截圖", accelerator="Ctrl+Shift+S", command=self.capture)
+        m.add_command(label="✏ 截圖後編輯（畫筆、AI 改圖）", command=lambda: self.capture(edit=True))
+        m.add_command(label="🔤 截字（框選後直接複製文字）", command=lambda: self.capture(ocr=True))
+        m.add_command(label="⏱ 3 秒後截圖（先打開選單）", accelerator="右鍵按 ✂", command=self.capture_later)
+        m.add_command(label="🖥 全螢幕（遊戲用）", accelerator="Ctrl+Shift+A", command=self.capture_full)
+        m.add_separator()
+        m.add_command(label="⏺ 圈選範圍錄影（再按一次停止）", command=self.record_button)
+        m.add_command(label="🎬 錄整個畫面／停止", accelerator="Ctrl+Shift+R", command=self.toggle_record)
+        m.add_separator()
+        m.add_command(label="🌐 讀網頁並摘要", command=self.read_webpage)
         if self.text_tools is not None:
-            self.text_tools.add_menu_items(self.menu)
-        self.menu.add_checkbutton(label="📌 固定位置", variable=self._pin_var, command=self._toggle_pin)
-        self.menu.add_command(label="結束", command=self._confirm_exit)
+            self.text_tools.add_menu_items(m)
+        reload = tk.Menu(m, tearoff=0, font=font)
+        reload.add_command(label="重開 Claude＋Codex", accelerator="Ctrl+Shift+F5", command=self.reload_ai)
+        reload.add_command(label="只重開 Claude", command=lambda: self.reload_ai(("Claude",)))
+        reload.add_command(label="只重開 Codex", command=lambda: self.reload_ai(("Codex",)))
+        m.add_cascade(label="🔄 重開 Claude／Codex", menu=reload)
+        m.add_separator()
+        m.add_checkbutton(label="截圖時隱藏此工具列", variable=self.hide_on_capture)
+        m.add_checkbutton(label="同時存成 PNG 檔", variable=self.save_file)
+        m.add_checkbutton(label="錄完自動加中文字幕", variable=self.auto_subtitle)
+        m.add_command(label="📁 開啟截圖資料夾", command=self.open_folder)
+        m.add_command(label="📁 開啟影片資料夾", command=lambda: os.startfile(VIDEO_DIR))
+        m.add_separator()
+        m.add_checkbutton(label="📌 固定位置", variable=self._pin_var, command=self._toggle_pin)
+        m.add_command(label="✕ 結束", command=self._confirm_exit)
 
     def _start_background_work(self):
         """擺到主螢幕、定時檢查置頂和工作列、全域快捷鍵、錄影計時，以及救回上次沒收尾的錄影"""
@@ -413,10 +435,117 @@ class Toolbar(tk.Tk):
         self.bind("<<HotkeyRec>>", lambda e: self.toggle_record())
         self.bind("<<HotkeyReload>>", lambda e: self.reload_ai())
         threading.Thread(target=self._hotkey_loop, daemon=True).start()
+        self._start_tray()
+        self.after(自動更新.FIRST_CHECK_MS, self._update_tick)
         self.after(300, self._rec_tick)
         leftovers = leftover_recordings()  # 這裡先拍下清單：等一下才開始的新錄影不會被當成沒收尾
         if leftovers:
             threading.Thread(target=self._recover_worker, args=(leftovers, self.auto_subtitle.get()), daemon=True).start()
+
+    def _start_tray(self):
+        """右下角系統匣的截圖圖示（董事長 2026-12-08）：左鍵截圖、右鍵小選單。圖示在自己的執行緒收訊息，
+        選到的名稱先放進佇列、再丟一個 Tk 事件回主執行緒處理（跟全域快捷鍵同一招）；開不起來只記一行，工具列照常"""
+        self.tray_queue = queue.Queue()
+        self.bind("<<Tray>>", self._on_tray)
+
+        def forward(name):
+            self.tray_queue.put(name)
+            try:
+                self.event_generate("<<Tray>>", when="tail")
+            except Exception:
+                # 還沒進 mainloop（剛開）或已經在關：這一下作廢，不能留在佇列裡等下次點擊一起做（踩坑 77）
+                try:
+                    self.tray_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                raise
+        try:
+            self.tray = TrayIcon(forward)
+            if not self.tray.start():
+                log("系統匣圖示沒開起來，這次只有浮動工具列")
+        except Exception as ex:
+            self.tray = None
+            log(f"系統匣圖示沒開起來，這次只有浮動工具列：{ex!r}")
+
+    def _on_tray(self, event=None):
+        actions = {"capture": self.capture, "ocr": lambda: self.capture(ocr=True), "full": self.capture_full,
+                   "record": self.record_button, "folder": self.open_folder, "exit": self._confirm_exit}
+        while True:
+            try:
+                name = self.tray_queue.get_nowait()
+            except queue.Empty:
+                return
+            if name in actions:
+                actions[name]()
+
+    # --- 自動更新（自動更新.py，2026-12-10）：別台發布新版本就在背景準備好，閒著時換檔重開 -----------------
+    def _update_tick(self):
+        """每 30 分鐘問一次 GitHub 公開版；開發這台（有 .git）、上一輪還在跑就跳過"""
+        self.after(自動更新.CHECK_EVERY_MS, self._update_tick)
+        if self.__dict__.get("_update_running") or 自動更新.is_dev_copy(HERE):
+            return
+        self._update_running = True
+        result = queue.Queue()
+
+        def work():  # 連網、下載、解壓都在背景，不卡工具列
+            try:
+                m = 自動更新.newer_release(HERE)
+                result.put((m, 自動更新.prepare(m) if m else None, None))
+            except Exception as ex:
+                result.put((None, None, ex))
+        threading.Thread(target=work, name="檢查更新", daemon=True).start()
+        self._update_poll(result)
+
+    def _update_poll(self, result):
+        try:
+            manifest, staged, error = result.get_nowait()
+        except queue.Empty:
+            self.after(1000, self._update_poll, result)
+            return
+        if error is not None:
+            self._update_running = False
+            log_once(self, "準備自動更新", error)  # 多半是沒網路，下一輪再試
+            return
+        if manifest is None:
+            self._update_running = False
+            return
+        self._apply_update_when_idle(manifest, staged)
+
+    def _update_idle(self):
+        """沒在截圖、編輯、錄影、重開 AI，也沒有開著的視窗（對話、釘圖、文字結果）才換：重開會把它們關掉"""
+        if self.busy or self.rec_busy or self.rec_since is not None or self.reload_busy:
+            return False
+        return not any(isinstance(w, tk.Toplevel) and w.winfo_viewable() for w in self.winfo_children())
+
+    def _apply_update_when_idle(self, manifest, staged):
+        if not self._update_idle():
+            self.after(60 * 1000, self._apply_update_when_idle, manifest, staged)
+            return
+        try:
+            backup = 自動更新.apply_update(staged, HERE, manifest)
+        except Exception as ex:
+            self._update_running = False
+            log(f"自動更新換檔沒成功，維持原本版本：{ex!r}")
+            return
+        log(f"自動更新：已換成 {manifest['版本']}（舊檔備份在 {backup}），重開工具列")
+        try:
+            自動更新.relaunch_toolbar(HERE)
+        except Exception as ex:
+            self._update_running = False
+            log(f"自動更新後重開工具列失敗，下次開機會用新版：{ex!r}")
+            return
+        self.destroy()
+
+    def destroy(self):
+        """關工具列時一起把系統匣圖示拿掉，不然右下角會留一個點了沒反應的空圖示"""
+        tray = self.__dict__.get("tray")
+        if tray is not None:
+            self.tray = None
+            try:
+                tray.stop()
+            except Exception as ex:
+                log(f"系統匣圖示收不掉：{ex!r}")
+        super().destroy()
 
     def _confirm_exit(self):
         """▾ 的「結束」緊鄰其他選項，容易點錯：先確認（2026-11-06 22:35 工具列就是從這條路被關掉的）"""
@@ -425,7 +554,7 @@ class Toolbar(tk.Tk):
             self.destroy()
 
     def _build_text_tools(self, font):
-        """文字修正併進這條工具列（使用者 2026-11-04：太多小工具在桌面跑）；它壞了也不能拖累截圖"""
+        """文字修正併進這條工具列（董事長 2026-11-04：太多小工具在桌面跑）；它壞了也不能拖累截圖"""
         try:
             return load_text_tools().TextPanel(self.body, font)  # 全自動在背景跑，工具列不放按鈕
         except Exception as ex:
@@ -473,7 +602,11 @@ class Toolbar(tk.Tk):
 
     def _settle_position(self):
         """工具自己擺的位置後來發現不對（開機時螢幕還沒好），就照現在的螢幕再擺一次；人拖過就不動"""
-        auto = self.__dict__.get("_auto_pos")  # 不用 getattr：Tk 的 __getattr__ 在沒初始化的測試物件上會無限遞迴
+        if self.__dict__.get("_pinned"):  # 不用 getattr：Tk 的 __getattr__ 在沒初始化的測試物件上會無限遞迴
+            if not self.busy:
+                self._return_to_pin()
+            return
+        auto = self.__dict__.get("_auto_pos")
         if auto is None or self.busy:
             return
         try:
@@ -489,6 +622,23 @@ class Toolbar(tk.Tk):
                 log(f"工具列原本擺在 {now}，螢幕準備好後改擺到 {pos}")
         except Exception as ex:
             log_once(self, "擺放工具列", ex)
+
+    def _return_to_pin(self):
+        """固定時拖不動（_drag_start 擋掉），位置不對只可能是 Windows 搬的（關螢幕、開機、拔接螢幕）：一律擺回固定位置。
+        舊做法把「位置跟自己擺的不一樣」當成人拖過就不管，開機後被搬到左上角 (0,0) 就一直留在那裡（踩坑 71）"""
+        try:
+            self.update_idletasks()
+            now = (self.winfo_x(), self.winfo_y())
+            pos = self._default_position()  # 固定位置，夾在現在的主螢幕內；螢幕還沒好回傳 None，等下一輪
+            if pos is None or pos == now:
+                return
+            self.geometry(f"+{pos[0]}+{pos[1]}")
+            self._auto_pos = pos
+            if self.__dict__.get("_last_pin_fix") != (now, pos):  # Windows 不讓搬時每輪都會再試，同一個錯位置只記一次
+                self._last_pin_fix = (now, pos)
+                log(f"工具列被搬到 {now}（釘選在 {pos}），已擺回")
+        except Exception as ex:
+            log_once(self, "把固定的工具列擺回原位", ex)
 
     # 拖曳移動工具列
     def _drag_start(self, e):
@@ -507,7 +657,7 @@ class Toolbar(tk.Tk):
             self.geometry(f"+{x}+{y}")
 
     def _keep_topmost(self):
-        # 背景計時器只能補 -topmost，不能 lift()／focus_force()：使用者在別的程式打字時會被搶焦點
+        # 背景計時器只能補 -topmost，不能 lift()／focus_force()：董事長在別的程式打字時會被搶焦點
         try:
             if self.attributes("-alpha") < 0.5 and not self.busy:
                 self.attributes("-alpha", 1)
@@ -527,7 +677,7 @@ class Toolbar(tk.Tk):
 
     def _restore_if_minimized(self):
         """工具列沒有最小化按鈕，平常不會被縮小；11/15 晚上卻看到它被最小化（原因未明），像不見了。
-        還原用 SW_SHOWNOACTIVATE，不用 deiconify：使用者在別的程式打字時不能被搶焦點。記一行好對照原因"""
+        還原用 SW_SHOWNOACTIVATE，不用 deiconify：董事長在別的程式打字時不能被搶焦點。記一行好對照原因"""
         try:
             hwnd = int(self.wm_frame(), 16)
             if user32.IsIconic(hwnd):
@@ -639,7 +789,7 @@ class Toolbar(tk.Tk):
 
     def _toggle_pin(self):
         # 按了釘選／取消釘選＝位置由人決定，之後不幫他搬。不清掉的話：釘選狀態開機（_auto_pos＝釘選位置），
-        # 取消釘選後沒拖動，10 秒內 _settle_position 會照「沒釘選」的預設把它搬到右下角（審查 2026-11-11）
+        # 取消釘選後沒拖動，10 秒內 _settle_position 會照「沒釘選」的預設把它搬到右下角（Argon 審查 2026-11-11）
         self._auto_pos = None
         self._pinned = not self._pinned
         self._pin_var.set(self._pinned)
@@ -665,7 +815,7 @@ class Toolbar(tk.Tk):
 
     # --- 錄影：ffmpeg 錄畫面＋電腦聲音（OBS 在這台電腦抓不到畫面，10/30 起不用） ---
     def record_button(self):
-        """⏺ 錄影：沒在錄就先框選範圍、只錄那一塊；正在錄就停止（使用者 2026-10-30）"""
+        """⏺ 錄影：沒在錄就先框選範圍、只錄那一塊；正在錄就停止（董事長 2026-10-30）"""
         if self.rec_busy:
             return
         if self.region_rec.is_recording():
@@ -988,6 +1138,7 @@ class Toolbar(tk.Tk):
         tool, self.edit_tool_next = getattr(self, "edit_tool_next", None), None
         self.ocr_next, self.ai_next, self.edit_next, self.ai_btn, self.rec_next = False, None, False, None, False
         self.copy_only_next = False
+        pin, self.pin_next = self.__dict__.get("pin_next", False), False
         # 用完就放掉遮罩：它留著一整張全螢幕截圖和畫面圖層，約佔 50 MB 以上
         selector, self._selector = getattr(self, "_selector", None), None
         if img is not None and rec:
@@ -1001,6 +1152,10 @@ class Toolbar(tk.Tk):
         if img is not None and copy_only:  # LINE 那排的「複製」：只放剪貼簿，不存檔
             self.busy = False
             self._store_capture(img, False)
+            return
+        if img is not None and pin:
+            self.busy = False  # 釘圖留在畫面上時工具列照樣能截圖
+            self._pin_image(img, selector)
             return
         if img is not None and ocr and show_text:
             def show_window(text):
@@ -1032,6 +1187,16 @@ class Toolbar(tk.Tk):
                 self._finish_capture(img)
             return
         self._finish_capture(img)
+
+    def _pin_image(self, img, selector):
+        """框完的「📌 釘圖」：擺回原本截的位置；不自動複製、不存檔，右鍵選單才複製"""
+        region = getattr(selector, "region", None)
+        pos = region[:2] if region else (self.winfo_pointerx(), self.winfo_pointery())
+        try:
+            PinWindow(self, img, pos, copy=lambda im: self._store_capture(im, False), save_dir=SAVE_DIR)
+        except Exception as ex:  # 開不起來就照「複製」處理，不白截
+            log(f"釘圖開不起來：{ex!r}")
+            self._store_capture(img, False)
 
     def _run_quick_ai(self, img, mode, btn=None):
         """框選完直接送 AI 分析，不開編輯畫面"""
@@ -1069,7 +1234,7 @@ class Toolbar(tk.Tk):
         self.after(200, poll)
 
     def _copy_ocr_text(self, text):
-        """截字（▾ 選單）：辨識結果直接放進剪貼簿，只在按鈕上閃一下結果，不跳視窗（使用者 2026-10-30）"""
+        """截字（▾ 選單）：辨識結果直接放進剪貼簿，只在按鈕上閃一下結果，不跳視窗（董事長 2026-10-30）"""
         text = (text or "").strip()
         if not text or text.startswith(OCR_FAIL_PREFIX):  # 沒辨識到字或辨識失敗
             self.flash("✗ 沒辨識到文字" if not text else "✗ 辨識失敗", self.ocr_btn)
@@ -1080,7 +1245,7 @@ class Toolbar(tk.Tk):
             self.flash("✗ 剪貼簿忙碌，請再試", self.ocr_btn)
 
     def _show_ocr_text(self, text):
-        """框完工具排的「文字」：仿 LINE，把擷取到的字顯示出來並複製好（使用者 2026-11-04）"""
+        """框完工具排的「文字」：仿 LINE，把擷取到的字顯示出來並複製好（董事長 2026-11-04）"""
         text = (text or "").strip()
         if text.startswith(OCR_FAIL_PREFIX):
             log(f"文字辨識失敗：{text[:200]}")

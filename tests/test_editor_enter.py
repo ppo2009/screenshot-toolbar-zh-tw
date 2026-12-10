@@ -59,7 +59,7 @@ def test_enter_ignored_when_foreground_check_fails(monkeypatch, logs):
 
 
 def test_foreground_compare_uses_full_pointer_size_handle(monkeypatch):
-    """視窗代碼是指標大小：高位元不同就是不同視窗，不能只比低 32 位元"""
+    """視窗代碼是指標大小：高位元不同就是不同視窗，不能只比低 32 位元（R3 GPT-6）"""
     big = 0x1_0000_1234
     monkeypatch.setattr(mod.編輯畫面, "user32", SimpleNamespace(GetForegroundWindow=lambda: big))
     assert mod.Editor._is_foreground(SimpleNamespace(wm_frame=lambda: hex(big))) is True
@@ -95,7 +95,7 @@ def _selector(start):
 
 
 def test_selector_release_goes_straight_to_editor():
-    """放開滑鼠就截圖、直接進編輯視窗，不再有調整模式（使用者 2026-10-28）"""
+    """放開滑鼠就截圖、直接進編輯視窗，不再有調整模式（董事長 2026-10-28）"""
     sel = _selector((10, 20))
     mod.Selector.release(sel, SimpleNamespace(x=60, y=70))
     img = sel.finish.call_args.args[0]
@@ -123,7 +123,7 @@ def test_selector_click_jitter_on_high_dpi_cancels():
 
 
 def test_ocr_capture_copies_text_without_any_window(monkeypatch):
-    """截字：框好就辨識、直接放進剪貼簿，不開編輯視窗也不跳文字視窗（使用者 2026-10-30）"""
+    """截字：框好就辨識、直接放進剪貼簿，不開編輯視窗也不跳文字視窗（董事長 2026-10-30）"""
     copied = []
     monkeypatch.setattr(mod, "run_ocr_async", lambda widget, img, cb: cb("辨識出的字"))
     monkeypatch.setattr(mod, "TextWindow", lambda *a, **k: pytest.fail("截字不該跳文字視窗"))
@@ -168,7 +168,7 @@ def _done_toolbar(edit_next):
 
 
 def test_screenshot_copies_directly_without_editor(monkeypatch):
-    """✂ 截圖：框好就直接複製並存檔，不開編輯視窗（使用者 2026-10-30）"""
+    """✂ 截圖：框好就直接複製並存檔，不開編輯視窗（董事長 2026-10-30）"""
     from PIL import Image
     monkeypatch.setattr(mod, "Editor", lambda *a, **k: pytest.fail("直接截圖不該開編輯視窗"))
     tb = _done_toolbar(edit_next=False)
@@ -196,7 +196,7 @@ def test_capture_sets_edit_flag_only_when_asked():
     tb.busy = False
     mod.Toolbar.capture(tb, edit=True)
     assert tb.edit_next is True
-    assert 'label="截圖後編輯（畫筆、AI 改圖）", command=lambda: self.capture(edit=True)' in SRC
+    assert 'label="✏ 截圖後編輯（畫筆、AI 改圖）", command=lambda: self.capture(edit=True)' in SRC  # 選單 12/02 加圖示
     assert "edit_after" not in SRC
 
 
@@ -207,8 +207,8 @@ def test_toolbar_has_separate_screenshot_and_text_buttons():
 
 
 def test_toolbar_has_translate_and_explain_after_ocr():
-    """翻譯、白話放在截字後面，框好直接送 AI（使用者 2026-10-30）"""
-    # 工具列只留剪刀（使用者 2026-11-04），其他在框完後的工具排，處理中才出現
+    """翻譯、白話放在截字後面，框好直接送 AI（董事長 2026-10-30）"""
+    # 工具列只留剪刀（董事長 2026-11-04），其他在框完後的工具排，處理中才出現
     assert mod.TOOLBAR_ROWS == [["btn"]]
     assert set(mod.STATUS_BUTTONS) == {"rec_btn", "ocr_btn", "trans_btn", "explain_btn"}
     assert "getattr(self, name).grid(row=r, column=col" in SRC
@@ -391,7 +391,7 @@ def test_ai_entry_return_always_breaks():
 
 
 def test_ai_entry_return_ignored_when_not_foreground():
-    """別處的 Enter 不能替使用者送出 AI 指令"""
+    """別處的 Enter 不能替使用者送出 AI 指令（R3 GPT-6）"""
     probe = SimpleNamespace(_ai_edit=Mock(), _is_foreground=lambda: False)
     assert mod.Editor._on_ai_return(probe, SimpleNamespace()) == "break"
     probe._ai_edit.assert_not_called()
@@ -399,7 +399,7 @@ def test_ai_entry_return_ignored_when_not_foreground():
 
 @pytest.mark.parametrize("foreground", [True, False])
 def test_key_guard_only_runs_handler_when_foreground(monkeypatch, logs, foreground):
-    """Esc、Delete、Ctrl+Z 等按鍵：不是前景就不動作，免得別處按 Esc 把整張截圖取消掉"""
+    """Esc、Delete、Ctrl+Z 等按鍵：不是前景就不動作，免得別處按 Esc 把整張截圖取消掉（R3 GPT-6）"""
     handler = Mock(return_value="結果")
     ed = SimpleNamespace(_is_foreground=lambda: foreground)
     run = mod.Editor._key_guard(ed, handler)

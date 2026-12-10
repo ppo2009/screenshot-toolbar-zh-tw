@@ -113,6 +113,102 @@ def _list_top_windows():
     return found
 
 
+# --- 框選時自動框住滑鼠下的視窗（2026-11-24）-----------------------------------------
+# 實測 Windows 11：輸入法（TextInputHost）、設定、命令選擇區等都留著一個整個螢幕大、「看得見」但被隱藏（cloaked）的
+# 視窗，不排掉的話滑鼠移到哪都會框到整個螢幕；桌面本身（Progman／WorkerW）也不算，點在桌面上照舊等於取消
+SNAP_SKIP_CLASSES = {"Progman", "WorkerW"}
+MIN_SNAP_SIZE = 40
+WS_EX_TRANSPARENT = 0x20  # 滑鼠會穿過去的覆蓋層（例如錄影、遊戲的浮動層）
+
+
+def pick_snap_windows(windows, own_pid):
+    """[(類別, 矩形, 看得見, 被隱藏, 穿透, pid)]（由上而下）→ 可以點選截圖的視窗矩形，順序不變"""
+    out = []
+    for cls, rect, visible, cloaked, transparent, pid in windows:
+        l, t, r, b = rect
+        if (visible and not cloaked and not transparent and pid != own_pid and cls not in SNAP_SKIP_CLASSES
+                and r - l >= MIN_SNAP_SIZE and b - t >= MIN_SNAP_SIZE):
+            out.append(rect)
+    return out
+
+
+def window_at(rects, x, y):
+    """(x, y) 上最上面的那個視窗矩形；沒有就 None"""
+    for rect in rects:
+        l, t, r, b = rect
+        if l <= x < r and t <= y < b:
+            return rect
+    return None
+
+
+def _list_snap_windows():
+    dwm = ctypes.windll.dwmapi
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):  # EnumWindows 的順序就是由上而下
+        cloaked = wintypes.DWORD(0)
+        dwm.DwmGetWindowAttribute(wintypes.HWND(hwnd), DWMWA_CLOAKED, ctypes.byref(cloaked), 4)
+        rect = wintypes.RECT()  # 用 DWM 的範圍：不含 Windows 10/11 看不見的外框，框起來剛好貼齊
+        dwm.DwmGetWindowAttribute(wintypes.HWND(hwnd), DWMWA_EXTENDED_FRAME_BOUNDS,
+                                  ctypes.byref(rect), ctypes.sizeof(rect))
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        found.append((cls.value, (rect.left, rect.top, rect.right, rect.bottom),
+                      bool(user32.IsWindowVisible(hwnd)) and not user32.IsIconic(hwnd), bool(cloaked.value),
+                      bool(user32.GetWindowLongW(hwnd, -20) & WS_EX_TRANSPARENT), pid.value))
+        return True
+
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def snap_windows():
+    """框選畫面打開當下，可以點選截圖的視窗矩形（由上而下，虛擬桌面實體像素）；查不到就當沒有，照舊只能拖曳"""
+    try:
+        return pick_snap_windows(_list_snap_windows(), os.getpid())
+    except Exception as e:
+        log(f"查視窗位置失敗：{e!r}")
+        return []
+
+
+# --- 深色標題列（2026-12-02）-----------------------------------------------------------------
+# 董事長的 Windows 是深色模式，工具的視窗內容也是深色（#2b2b2b），但 Tk 開的視窗標題列預設是淺灰（實測 243,243,243）
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+SWP_FRAME_ONLY = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # 不動位置、大小、上下順序，不搶焦點，只重畫外框
+
+
+def dark_title_bar(win, dwm=None):
+    """把視窗標題列改成深色；舊版 Windows 不支援、視窗已關等任何狀況都只回傳 False，不能影響視窗本身"""
+    try:
+        win.update_idletasks()
+        hwnd = int(win.wm_frame(), 16)  # 要設在外框上：外框跟 winfo_id 是兩個不同的視窗（實測）
+        if hwnd == win.winfo_id():  # 還沒顯示過的視窗沒有外框，wm_frame 回傳內層；設了 Windows 也回成功，但沒用（實測）
+            return False
+        dwm = dwm or ctypes.windll.dwmapi
+        on = ctypes.c_int(1)
+        if dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(on),
+                                     ctypes.sizeof(on)) != 0:
+            return False
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAME_ONLY)  # 已經顯示的視窗要重畫外框才會變
+        return True
+    except Exception:
+        return False
+
+
+def dark_title_bar_soon(win):
+    """視窗真的顯示出來時（Map）才設深色：不提早把視窗叫出來，建好就藏起來的視窗也不會閃一下；
+    已經顯示的（例如編輯畫面在 __init__ 裡就擺好了）等閒下來就設。重複設沒關係"""
+    def apply(event=None):
+        if event is None or event.widget is win:  # 子元件的 Map 也會傳上來，只管視窗本身
+            dark_title_bar(win)
+    win.bind("<Map>", apply, add="+")
+    if win.winfo_ismapped():
+        win.after_idle(apply)
+
+
 user32.GetTopWindow.argtypes = [wintypes.HWND]
 user32.GetTopWindow.restype = wintypes.HWND
 user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]

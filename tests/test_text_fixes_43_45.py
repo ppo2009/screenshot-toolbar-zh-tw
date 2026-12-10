@@ -1,4 +1,4 @@
-"""踩坑 43～45（2026-11-11 子任務審查找到，使用者：「第2、3、4條都修掉，每條先確認原因再修」）
+"""踩坑 43～45（2026-11-11 子任務審查找到，董事長：「第2、3、4條都修掉，每條先確認原因再修」）
 43. 詞庫管理視窗開著時，背景錯字學習補進的新詞，按儲存就被整份蓋掉
 44. 程式回應複製太慢（超過 0.6 秒），晚到的 Ctrl+C 把放好的 AI 結果蓋回原文
 45. 在終端機按原地潤稿，Ctrl+C 變成「中斷」：放棄打到一半的指令、中斷正在跑的程式
@@ -207,7 +207,7 @@ class VaryingApp(SlowApp):
 @pytest.mark.slow
 @pytest.mark.parametrize("delays", [[0.9, 0.5, 0.5], [0.9, 0.9, 0.9]])
 def test_pending_copy_is_not_mistaken_for_recheck(delays):
-    """審查：前一次還沒回來的複製被當成「再確認」的回應，誤判反白還在而貼上；
+    """Argon 審查：前一次還沒回來的複製被當成「再確認」的回應，誤判反白還在而貼上；
     之後那次複製才落地，剪貼簿（和真的程式貼出來的）變回原文"""
     app = VaryingApp(delays)
     status, _ = inplace_polish.run("潤稿", lambda m, t: "AI結果", app)
@@ -218,7 +218,7 @@ def test_pending_copy_is_not_mistaken_for_recheck(delays):
 
 
 def test_switching_window_with_normal_app_is_not_delayed():
-    """審查：正常的程式（第一次就複製到）切到別的視窗，沒有在路上的複製，不能多等 2 秒、也不能蓋掉人自己複製的"""
+    """Argon 審查：正常的程式（第一次就複製到）切到別的視窗，沒有在路上的複製，不能多等 2 秒、也不能蓋掉人自己複製的"""
     class Fast(SlowApp):
         def send(self, k):
             self.sent.append(k)

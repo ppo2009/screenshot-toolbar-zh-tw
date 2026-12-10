@@ -378,8 +378,9 @@ def test_third_party_packages_are_bundled_in_lib(package):
 
 def test_menu_keeps_full_screen_record_and_adds_region():
     src = open(spec.origin, encoding="utf-8").read()
-    assert 'label="圈選範圍錄影（再按一次停止）", command=self.record_button' in src
-    assert 'label="錄整個畫面／停止　Ctrl+Shift+R", command=self.toggle_record' in src
+    # 選單 2026-12-02 整理過（分組、快捷鍵靠右），兩項還在、做的事不變；完整檢查在 test_menu_layout
+    assert 'label="⏺ 圈選範圍錄影（再按一次停止）", command=self.record_button' in src
+    assert 'label="🎬 錄整個畫面／停止", accelerator="Ctrl+Shift+R", command=self.toggle_record' in src
     assert 'self.bind("<<HotkeyRec>>", lambda e: self.toggle_record())' in src
     assert "def start_region(" not in src and "restore_video" not in src  # OBS 範圍錄影已整段拿掉
     assert "ObsRecorder" not in src and "obsws_python" not in src  # 錄影不再靠 OBS（10/30 起 OBS 抓不到畫面）

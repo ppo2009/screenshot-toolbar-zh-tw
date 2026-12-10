@@ -95,7 +95,7 @@ def test_delete_op_from_ops():
     result_after = render_ops(base, ops)
     # 刪掉第一個 rect 之後結果應與只有第二個 rect 相同
     result_only_second = render_ops(base, [{"kind": "rect", "box": (60, 60, 90, 90), "color": "#0000FF", "width": 2}])
-    assert list(result_after.getdata()) == list(result_only_second.getdata())
+    assert list(result_after.get_flattened_data()) == list(result_only_second.get_flattened_data())
 
 
 # --- 移動後 render 位置正確 ---
@@ -107,7 +107,7 @@ def test_shift_changes_render():
     _shift_rect(op, 40, 40)
     after = render_ops(base, [op])
     # 移動後像素應不同
-    assert list(before.getdata()) != list(after.getdata())
+    assert list(before.get_flattened_data()) != list(after.get_flattened_data())
     # 原位置的像素應回到底色
     # 新位置 (50,50) 附近應有紅色像素
     after_pixel = after.getpixel((51, 51))

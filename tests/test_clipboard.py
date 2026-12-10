@@ -1,6 +1,6 @@
 """
 剪貼簿測試（clipboard_win.py）
-2026-10-25 使用者回報：AI 結果按 Ctrl+V 貼出來不是修好的句子。原因是 Tk 的 clipboard_clear 在這台電腦
+2026-10-25 董事長回報：AI 結果按 Ctrl+V 貼出來不是修好的句子。原因是 Tk 的 clipboard_clear 在這台電腦
 會 access violation，文字修正舊的 ctypes 版本又沒宣告型別（64 位元位址被截斷）。
 這裡用真的 Windows 剪貼簿測試，測完把原本的內容放回去。
 """
@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import clipboard_win  # noqa: E402
 
-pytestmark = pytest.mark.integration  # 整個檔都會碰真的 Windows
+pytestmark = pytest.mark.integration  # 整個檔都會碰真的 Windows（保哥建議第 4 條）
 
 
 @pytest.fixture(autouse=True)

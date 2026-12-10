@@ -300,6 +300,7 @@ def test_hidden_toolbar_and_editor_initialize_and_save_text(tmp_path, monkeypatc
     monkeypatch.setattr(mod.tk.Toplevel, "__init__", hidden_window_init)
     monkeypatch.setattr(mod.tk.Misc, "focus_force", lambda widget: None)
     monkeypatch.setattr(mod.Toolbar, "_hotkey_loop", lambda toolbar: None)
+    monkeypatch.setattr(mod.Toolbar, "_start_tray", lambda toolbar: None)  # 不在董事長的系統匣真的加圖示
     monkeypatch.setattr(mod, "SAVE_DIR", str(tmp_path))
     monkeypatch.setattr(mod.編輯畫面, "SAVE_DIR", str(tmp_path))  # 編輯畫面另存新檔也要換
     output_path = tmp_path / "hidden-text.png"

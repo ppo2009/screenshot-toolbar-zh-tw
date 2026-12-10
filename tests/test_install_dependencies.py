@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.integration  # 整個檔都會碰真的 Windows
+pytestmark = pytest.mark.integration  # 整個檔都會碰真的 Windows（保哥建議第 4 條）
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -132,7 +132,7 @@ function Move-Item {
     assert not (library / "ready.marker").exists()
 
 def test_install_uses_pinned_requirements_file(tmp_path):
-    """照 requirements.txt 固定的版本裝，不裝最新版"""
+    """保哥建議第 7 條：照 requirements.txt 固定的版本裝，不裝最新版"""
     result = run_dependency_script(tmp_path, """
 function fakepy { $global:got = $args; $global:LASTEXITCODE = 0 }
 Invoke-ScreenshotDependencyInstall -PythonPath 'fakepy' -TargetPath (Join-Path $testRoot 'x')

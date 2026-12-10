@@ -5,17 +5,29 @@ import tkinter as tk
 from PIL import ImageEnhance, ImageGrab, ImageTk
 from 圖片標注 import render_ops
 from 框選幾何 import bar_position, hit_test, mark_box, resize_box
-from 螢幕視窗 import cursor_monitor_info, virtual_screen, windows_above_overlay
+from 螢幕視窗 import cursor_monitor_info, snap_windows, virtual_screen, window_at, windows_above_overlay
 
 
-# --- 框完先調整（仿 LINE，使用者 2026-11-04）：範圍的計算不碰畫面，方便測試 -------
+# --- 框完先調整（仿 LINE，董事長 2026-11-04）：範圍的計算不碰畫面，方便測試 -------
 
 
 CURSORS = {"n": "sb_v_double_arrow", "s": "sb_v_double_arrow", "w": "sb_h_double_arrow", "e": "sb_h_double_arrow",
            "nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw", "move": "crosshair"}
 MARK_COLOR, MARK_WIDTH = "#FF3B30", 6
 SELECT_ACTIONS = [("□ 方框", "edit"), ("▦ 馬賽克", "mosaic"), ("🔤 文字", "ocr"), ("🌐 翻譯", "trans"), ("💬 白話", "explain"),
-                  ("⏺ 錄影", "rec"), ("📋 複製", "copy"), ("✓ 完成", "done")]
+                  ("⏺ 錄影", "rec"), ("📌 釘圖", "pin"), ("📋 複製", "copy"), ("✓ 完成", "done")]
+MIN_PICK = 10  # 框不到這麼大當成手抖（點一下）
+
+
+def window_box_under(sel, x, y):
+    """框選畫面上 (x, y) 底下那個視窗的範圍（畫布座標，夾在截圖範圍內）；沒記到視窗、沒有視窗或夾完太小就 None"""
+    rects = getattr(sel, "snap_rects", None)
+    rect = window_at(rects, x + sel.vx, y + sel.vy) if rects else None
+    if rect is None:
+        return None
+    l, t, r, b = rect
+    box = (max(0, l - sel.vx), max(0, t - sel.vy), min(sel.full.width, r - sel.vx), min(sel.full.height, b - sel.vy))
+    return box if box[2] - box[0] > MIN_PICK and box[3] - box[1] > MIN_PICK else None
 
 
 # --- 選取範圍的全螢幕遮罩 --------------------------------------------------
@@ -23,6 +35,8 @@ class Selector(tk.Toplevel):
     def __init__(self, master, on_done):
         full = ImageGrab.grab(all_screens=True)
         dark = ImageEnhance.Brightness(full).enhance(0.45)
+        self.snap_rects = snap_windows()  # 跟畫面同一刻記下各視窗位置，遮罩還沒蓋上去
+        self.hover_box = None
         super().__init__(master)
         self.on_done = on_done
         self.vx, self.vy, vw, vh = virtual_screen()
@@ -37,7 +51,8 @@ class Selector(tk.Toplevel):
         self.bg = ImageTk.PhotoImage(dark)
         self.canvas.create_image(0, 0, image=self.bg, anchor="nw")
         self.covers = windows_above_overlay()
-        text = ("拖曳選取錄影範圍" if getattr(master, "rec_next", False) else "拖曳選取截圖範圍") + "　（Esc / 右鍵取消）"
+        text = (("拖曳選取錄影範圍" if getattr(master, "rec_next", False) else "拖曳選取截圖範圍")
+                + "，或點一下截滑鼠下的視窗　（Esc / 右鍵取消）")
         if self.covers:
             text += f"\n「{self.covers[0][0]}」在最上層、蓋住了框選：按 Enter 直接截它，或從它外面開始拖曳框住它"
         self.hint = self.canvas.create_text(
@@ -84,6 +99,7 @@ class Selector(tk.Toplevel):
             self._leave_adjust()  # 點框外：重新框
         self.start = (e.x, e.y)
         self.canvas.delete(self.hint)
+        self.hover_box = window_box_under(self, e.x, e.y)  # 按下去那一點底下的視窗；只點一下（沒拖）就截它
 
     def drag(self, e):
         if getattr(self, "_drag_kind", None):
@@ -111,12 +127,12 @@ class Selector(tk.Toplevel):
                                                font=("Segoe UI", 10), text=f"{x1 - x0} × {y1 - y0}")
 
     def release(self, e):
-        """截字、翻譯、白話、錄影：放開滑鼠就做（省一步）；✂ 截圖：仿 LINE，框完先調整、再選動作（使用者 2026-11-04）"""
+        """截字、翻譯、白話、錄影：放開滑鼠就做（省一步）；✂ 截圖：仿 LINE，框完先調整、再選動作（董事長 2026-11-04）"""
         if getattr(self, "_drag_kind", None):
             kind, self._drag_kind = self._drag_kind, None
             if kind == "move":
                 mark = mark_box(self.sel_box, self._drag_from, (e.x, e.y))
-                if mark[2] - mark[0] > 10 and mark[3] - mark[1] > 10:  # 畫好紅框放開就完成，不用再按（使用者 2026-11-04）
+                if mark[2] - mark[0] > 10 and mark[3] - mark[1] > 10:  # 畫好紅框放開就完成，不用再按（董事長 2026-11-04）
                     self.finish_with_mark(mark)
                     return
                 self._draw_mark(None)  # 只是點一下，不算畫框
@@ -125,8 +141,11 @@ class Selector(tk.Toplevel):
         if not self.start:
             return
         x0, y0, x1, y1 = self.box(e)
+        hover = getattr(self, "hover_box", None)
+        if not (x1 - x0 > MIN_PICK and y1 - y0 > MIN_PICK) and hover:
+            x0, y0, x1, y1 = hover  # 點一下（沒拖）：截滑鼠下的那個視窗（2026-11-24）
         self.region = (x0 + self.vx, y0 + self.vy, x1 + self.vx, y1 + self.vy)  # 虛擬桌面座標，範圍錄影用
-        big_enough = x1 - x0 > 10 and y1 - y0 > 10
+        big_enough = x1 - x0 > MIN_PICK and y1 - y0 > MIN_PICK
         if big_enough and getattr(self, "confirm", False):
             self._enter_adjust((x0, y0, x1, y1))
             return
@@ -197,6 +216,23 @@ class Selector(tk.Toplevel):
     def _update_cursor(self, e):
         if getattr(self, "mode", "select") == "adjust":
             self.canvas.configure(cursor=CURSORS.get(hit_test(self.sel_box, e.x, e.y), "crosshair"))
+            return
+        if getattr(self, "start", None) is not None:
+            return  # 正在拖曳：框照拖的範圍畫，不亮視窗
+        box = window_box_under(self, e.x, e.y)  # 還沒開始拖：先亮出滑鼠下的視窗
+        if box == getattr(self, "hover_box", None):
+            return  # 同一個視窗不重畫（每畫一次都要做一張框內的亮圖）
+        self.hover_box = box
+        if box:
+            self._draw_selection(*box)
+        else:
+            self._clear_hover()
+
+    def _clear_hover(self):
+        for i in (self.crop_id, self.rect_id, self.size_id):
+            if i:
+                self.canvas.delete(i)
+        self.crop_id = self.rect_id = self.size_id = None
 
     def _double_click(self, e):
         if getattr(self, "mode", "select") == "adjust" and hit_test(self.sel_box, e.x, e.y) == "move":
@@ -224,6 +260,8 @@ class Selector(tk.Toplevel):
             m.rec_next = True
         elif kind == "copy":
             m.copy_only_next = True
+        elif kind == "pin":  # 釘在畫面最上層，擺回 self.region 的位置
+            m.pin_next = True
         self.finish(self.full.crop((x0, y0, x1, y1)))
 
     def take_cover(self):
@@ -258,4 +296,9 @@ class Selector(tk.Toplevel):
     def finish(self, img):
         self.grab_release()
         self.destroy()
+        # 馬上放掉大圖：self.canvas ↔ canvas.master 互相參照，只 destroy 的話整個框選畫面（連同整個桌面截圖、
+        # 調暗背景）要等 Python 循環回收才會放，工具列閒著時很久才跑一次，一晚截 18 張堆到 455 MB（踩坑 70）。
+        # img 已經在呼叫前從 self.full 裁好，工具列之後只讀 self.region
+        self.full = self.bg = self.crop_img = None
+        self.canvas = self.bar = None
         self.on_done(img)

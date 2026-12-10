@@ -103,7 +103,7 @@ def test_pinned_position_waits_for_screen(monkeypatch, tmp_path):
 
 
 def test_unpinning_does_not_jump_to_corner(monkeypatch, tmp_path):
-    """審查：釘選狀態開機，取消釘選後沒拖動，10 秒內不能被搬到右下角"""
+    """Argon 審查：釘選狀態開機，取消釘選後沒拖動，10 秒內不能被搬到右下角"""
     tb = _toolbar(monkeypatch, tmp_path, work=(0, 0, 3440, 1386), pinned=(500, 500))
     tb._position_on_primary_monitor()
     assert tb.cur == [500, 500]

@@ -1,4 +1,4 @@
-"""打字時自動改錯字：什麼時候該改、什麼時候絕對不能動（使用者 2026-11-04）"""
+"""打字時自動改錯字：什麼時候該改、什麼時候絕對不能動（董事長 2026-11-04）"""
 import os
 import sys
 
@@ -203,7 +203,7 @@ def test_undo_is_not_fixed_again():
     typed_with_ime(ui, clock, watch)
     settle(ui, clock, watch)
     assert ui.field.text == FIXED
-    show(ui, watch, SENT)  # 使用者按 Ctrl+Z 改回來
+    show(ui, watch, SENT)  # 董事長按 Ctrl+Z 改回來
     settle(ui, clock, watch)
     assert ui.field.text == SENT and len(ui.replaced) == 1
 
@@ -394,7 +394,7 @@ def test_big_model_port_is_not_used():
     assert '"-ngl", "0"' in src
 
 
-# --- 程式優先於城市（使用者 2026-11-05）---
+# --- 程式優先於城市（董事長 2026-11-05）---
 
 RULES = {"城市": "程式"}
 

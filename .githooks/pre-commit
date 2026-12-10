@@ -1,5 +1,5 @@
 #!/bin/sh
-# 提交前跑全部測試。測試沒全過就擋下提交，不准用 --no-verify 跳過。
+# 提交前跑全部測試（保哥建議第 3 條，2026-11-15）。測試沒全過就擋下提交，不准用 --no-verify 跳過。
 # 只改文件、紀錄（.md 等）時不跑。啟用方式：git config core.hooksPath .githooks
 changed=$(git -c core.quotepath=off diff --cached --name-only --diff-filter=ACMR | grep -E '\.(py|pyw|ini|ps1|toml)$|requirements\.txt$')
 [ -z "$changed" ] && exit 0

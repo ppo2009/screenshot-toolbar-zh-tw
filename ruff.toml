@@ -1,14 +1,15 @@
-# 程式碼檢查設定。執行：ruff check .
+# 程式碼檢查設定（保哥建議第 8 條，2026-11-15）。執行：ruff check .
 # 用 ruff 預設規則（語法錯、沒定義的名字、沒用到的 import 等），交付時附上結果。
 target-version = "py314"
 line-length = 140
 extend-include = ["*.pyw"]
 extend-exclude = [
     "lib", "bin", "_備份", "_封存", "_待刪", "verify-output",
+    "ClaudeTabletHelper", "電視輪播", "App檢查", ".archify",
 ]
 
 [lint]
-# 只開會抓到真 bug 的規則（不一次全改，避免無止盡整理）
+# 只開會抓到真 bug 的規則（保哥：不一次全改，避免無止盡整理）
 #   F：沒定義的名字、沒用到的 import／變數   E4/E7/E9：import 位置、語法錯   B：常見陷阱（迴圈變數、可變預設值…）
 select = ["E4", "E7", "E9", "F", "B"]
 # 下面是排版偏好，不是 bug：一行寫兩句（編輯畫面的快捷鍵表）、lambda 指定、變數名 l、zip 不加 strict

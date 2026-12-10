@@ -10,7 +10,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import 本機設定  # noqa: E402
 
-TABLET_ONLY = set()  # 不准寫死本機路徑的例外（目前沒有）
+# 平板專用、不公開的兩支，還是寫死本機路徑（規格第 13 節第 9 條）
+TABLET_ONLY = {"analysis_proxy.py", "平板打字工具.pyw"}
 
 
 def test_missing_file_uses_defaults(tmp_path):

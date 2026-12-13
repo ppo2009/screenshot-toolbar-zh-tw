@@ -54,6 +54,12 @@ def test_settings_paths(tmp_path):
     assert result["本機設定「金鑰檔」"][0] == "OK"
 
 
+def test_publish_switch_is_not_a_path(tmp_path):
+    tool = make_tool(tmp_path, ALIVE)
+    assert checks(tool, {"自動發布": "是"})["本機設定「自動發布」"] == ("OK", "開")
+    assert "關" in checks(tool, {"自動發布": "否"})["本機設定「自動發布」"][1]
+
+
 def test_no_ffmpeg_or_task_fails(tmp_path):
     result = checks(make_tool(tmp_path, ALIVE), ffmpeg=None, task_ok=False)
     assert result["找得到 ffmpeg（錄影要用）"][0] == "FAIL"

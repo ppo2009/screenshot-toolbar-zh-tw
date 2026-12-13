@@ -32,7 +32,7 @@ def load(path=SETTINGS_FILE, log=_log):
     """讀設定檔，跟預設值合併；只認 DEFAULTS 裡有的項目，而且要是文字"""
     settings = dict(DEFAULTS)
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:  # 記事本、PowerShell 存檔可能多一個 BOM
             data = json.load(f)
     except FileNotFoundError:
         return settings

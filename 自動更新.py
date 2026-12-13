@@ -2,7 +2,7 @@
 
 放在公開的 GitHub 儲存庫 ppo2009/screenshot-toolbar-zh-tw（董事長選公開、只傳今天的乾淨版本）。
 
-- 發布（開發這台，有 .git，本機設定.json「自動發布」= true）：提交後 .githooks/post-commit 叫
+- 發布（開發這台，有 .git，本機設定.json「自動發布」填「是」）：提交後 .githooks/post-commit 叫
   `python 自動更新.py 發布`。提交前已經跑過全部測試，沒過就不會有這次提交。
   做法：拿 HEAD 的檔案，拿掉 EXCLUDE（內部文件、OBS 密碼、平板相關），留下公開版自己的 README、LICENSE，
   加一個 發布版本.json，接在公開版最新一筆後面做成一筆新提交推上去。內部版的歷史不會被推上去，
@@ -14,8 +14,11 @@
 - 回復：`python 自動更新.py 回復` 把最近一次備份放回去。
 開發這台（有 .git）永遠不自動換檔，免得蓋掉還沒提交的修改。
 """
+import fnmatch
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,7 +45,15 @@ EXCLUDE = (".claude", "CLAUDE.md", "AGENTS.md", "截圖工具狀態.md", "obs設
            "平板助手看守_launcher.vbs", "平板打字工具.pyw", "tests/test_analysis_proxy_63.py")
 KEEP_FROM_PUBLIC = ("README.md", "LICENSE")  # 公開版自己的檔，內部版沒有，發布時留著
 REQUIRED = ("截圖.pyw", "工具列.py")
+# 每台自己的檔：更新包裡不准有，有就整包不裝（接收端自己擋，不只靠上傳端的 EXCLUDE）。比對最上層那一段
+LOCAL_ONLY = (".env*", ".git", "本機設定.json", "修正詞庫.json", "toolbar_pos.json", LOCAL_VERSION_FILE, "AI花費帳本.csv",
+              "AI用量.json", "重整紀錄.txt", "看守紀錄.txt", "打字校對紀錄.txt", "錯字學習狀態.json", "工具列黑盒子.txt",
+              "工具列原生錯誤_*.txt", "工具列心跳_*.json", BACKUP_DIR, "_待刪", "_備份", "_封存", "lib", "bin")
 MAX_ZIP_BYTES = 100 * 1024 * 1024
+MAX_UNPACKED_BYTES = 300 * 1024 * 1024  # 現在整包約 1 MB
+MAX_FILES = 5000
+STAGE_PREFIX = "截圖工具更新_"
+_VERSION = re.compile(r"\d{8}-\d{6}-[0-9a-f]{7,40}")
 CHECK_EVERY_MS = 30 * 60 * 1000
 FIRST_CHECK_MS = 60 * 1000
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW：背景跑 git 不跳黑窗
@@ -56,9 +67,11 @@ class UpdateError(Exception):
 def _git(repo, *args, env=None, input=None):
     try:
         return subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=repo, capture_output=True, check=True,
-                              creationflags=NO_WINDOW, env=env, input=input).stdout
-    except subprocess.CalledProcessError as ex:
+                              creationflags=NO_WINDOW, env=env, input=input, timeout=300).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as ex:
         sub = next(a for i, a in enumerate(args) if a != "-c" and (i == 0 or args[i - 1] != "-c"))
+        if isinstance(ex, subprocess.TimeoutExpired):  # 網路卡住時不能讓 git commit 一直等
+            raise UpdateError(f"git {sub} 超過 5 分鐘沒做完") from ex
         raise UpdateError(f"git {sub} 失敗：{ex.stderr.decode('utf-8', 'replace').strip()}") from ex
 
 
@@ -88,9 +101,17 @@ def _parse_release(raw):
         data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except (ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("版本"), str) or not data["版本"]:
-        return None
-    return data
+    return data if isinstance(data, dict) and _is_version(data.get("版本")) else None
+
+
+def _is_version(value):
+    """版本名會拿來比大小、當資料夾名稱，格式不對就當沒有"""
+    return isinstance(value, str) and bool(_VERSION.fullmatch(value))
+
+
+def _is_local_only(rel):
+    top = rel.split("/", 1)[0].lower()
+    return any(fnmatch.fnmatchcase(top, pattern.lower()) for pattern in LOCAL_ONLY)
 
 
 # --- 發布（開發這台） -------------------------------------------------------------------------
@@ -115,6 +136,9 @@ def publish(repo, remote=REPO_URL, now=None):
     try:
         _git(repo, "read-tree", "HEAD", env=ienv)
         _git(repo, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", *EXCLUDE, env=ienv)
+        mine = [f for f in _git(repo, "ls-files", "-z", env=ienv).decode("utf-8").split("\0") if f and _is_local_only(f)]
+        if mine:
+            raise UpdateError(f"版本紀錄裡有這台自己的檔，不上傳：{'、'.join(mine)}")
         keep = _git(repo, "ls-tree", parent, "--", *KEEP_FROM_PUBLIC)
         if keep:
             _git(repo, "update-index", "--index-info", env=ienv, input=keep)
@@ -139,10 +163,23 @@ def publish(repo, remote=REPO_URL, now=None):
 
 # --- 更新（其他電腦） -------------------------------------------------------------------------
 
+class _GitHubOnly(urllib.request.HTTPRedirectHandler):
+    """只跟著轉到 GitHub 的 https 網址，不會被帶去沒加密或別人的網站下載程式"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urllib.parse.urlsplit(newurl)
+        if url.scheme != "https" or not f".{url.hostname}".endswith((".github.com", ".githubusercontent.com")):
+            raise UpdateError(f"下載被轉到別的網站，不更新：{url.scheme}://{url.hostname}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_GitHubOnly)
+
+
 def _http_get(url, limit=MAX_ZIP_BYTES):
     req = urllib.request.Request(url, headers={"User-Agent": "screenshot-toolbar-updater",
                                                "Accept": "application/vnd.github.sha"})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with _opener.open(req, timeout=60) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise UpdateError("下載的檔案大得不正常，不更新")
@@ -154,8 +191,12 @@ def is_dev_copy(install_dir):
 
 
 def local_version(install_dir):
-    data = read_json(os.path.join(install_dir, LOCAL_VERSION_FILE)) or {}
-    return data.get("版本", "")
+    """這台是哪一版；剛從 GitHub 下載來裝的還沒有 版本.json，看包裡附的 發布版本.json"""
+    for name in (LOCAL_VERSION_FILE, RELEASE_FILE):
+        version = (read_json(os.path.join(install_dir, name)) or {}).get("版本")
+        if _is_version(version):
+            return version
+    return ""
 
 
 def latest_release(fetch=_http_get):
@@ -171,112 +212,168 @@ def latest_release(fetch=_http_get):
 
 
 def newer_release(install_dir, fetch=_http_get):
-    """有比這台新的版本就回傳；沒有、讀不到、開發這台都回傳 None。不會退回舊版"""
+    """有比這台新的版本就回傳；沒有、讀不到、開發這台都回傳 None。不會退回舊版，也不會再裝回剛退掉的那一版"""
     if is_dev_copy(install_dir):
         return None
+    rejected = (read_json(os.path.join(install_dir, LOCAL_VERSION_FILE)) or {}).get("回復自")
+    have = max(local_version(install_dir), rejected if _is_version(rejected) else "")
     rel = latest_release(fetch)
-    return rel if rel and rel["版本"] > local_version(install_dir) else None
+    return rel if rel and rel["版本"] > have else None
 
 
 def _safe_members(zf):
-    names = []
-    for n in zf.namelist():
-        parts = n.replace("\\", "/").split("/")
-        if n.startswith(("/", "\\")) or ":" in n or ".." in parts:
-            raise UpdateError(f"更新包裡有不安全的路徑：{n}")
-        if not n.endswith("/"):
-            names.append(n)
-    return names
+    """回傳 [(去掉 GitHub 那層資料夾的相對路徑, 壓縮檔裡的項目)]。每一段都要是正常名稱：
+    去掉最上層後才變成「/Users/…」的也擋得到（踩坑 86）"""
+    out, tops = [], set()
+    for info in zf.infolist():
+        parts = info.filename.replace("\\", "/").removesuffix("/").split("/")
+        if any(p != p.rstrip(" .") or not p or re.search(r'[:*?"<>|\x00-\x1f]', p) for p in parts):
+            raise UpdateError(f"更新包裡有不安全的路徑：{info.filename}")
+        if info.is_dir():
+            continue
+        tops.add(parts[0])
+        rel = "/".join(parts[1:])
+        if not rel or len(tops) != 1:
+            raise UpdateError("更新包的資料夾結構不對")
+        if _is_local_only(rel):
+            raise UpdateError(f"更新包裡有這台自己的檔，不更新：{rel}")
+        out.append((rel, info))
+    if len(out) > MAX_FILES or sum(info.file_size for _, info in out) > MAX_UNPACKED_BYTES:
+        raise UpdateError("更新包解開後大得不正常，不更新")  # zipfile 最多只會解出 file_size 這麼多，騙不過去
+    return out
 
 
 def prepare(release, fetch=_http_get, staging_root=None):
-    """下載那一筆的 zip、檢查、解開（拿掉 GitHub 加的最上層資料夾）。回傳解好的資料夾"""
-    stage = tempfile.mkdtemp(prefix="截圖工具更新_", dir=staging_root)
-    zpath = os.path.join(stage, "update.zip")
-    with open(zpath, "wb") as f:
-        f.write(fetch(f"https://codeload.github.com/{REPO}/zip/{release['公開提交']}"))
-    out = os.path.join(stage, "files")
+    """下載那一筆的 zip、檢查、解開（拿掉 GitHub 加的最上層資料夾）。回傳解好的資料夾，用完要 discard"""
+    data = fetch(f"https://codeload.github.com/{REPO}/zip/{release['公開提交']}")
     try:
-        zf = zipfile.ZipFile(zpath)
+        zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as ex:
         raise UpdateError(f"更新包壞掉（可能沒下載完）：{ex}") from ex
     with zf:
-        names = _safe_members(zf)
-        tops = {n.split("/", 1)[0] for n in names}
-        if len(tops) != 1 or any("/" not in n for n in names):
-            raise UpdateError("更新包的資料夾結構不對")
-        prefix = tops.pop() + "/"
-        rels = {n[len(prefix):]: n for n in names}
-        if not all(r in rels for r in REQUIRED):
+        members = dict(_safe_members(zf))
+        if not all(r in members for r in REQUIRED):
             raise UpdateError("更新包裡沒有工具列主程式，不像是截圖工具")
-        inside = _parse_release(zf.read(rels[RELEASE_FILE])) if RELEASE_FILE in rels else None
+        inside = _parse_release(zf.read(members[RELEASE_FILE])) if RELEASE_FILE in members else None
         if not inside or inside["版本"] != release["版本"]:
             raise UpdateError("更新包的版本跟清單對不上，下一輪再試")
-        for rel, n in rels.items():
-            dst = os.path.join(out, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with zf.open(n) as src, open(dst, "wb") as f:
-                shutil.copyfileobj(src, f)
+        out = os.path.join(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=staging_root), "files")
+        try:
+            for rel, info in members.items():
+                dst = os.path.join(out, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with zf.open(info) as src, open(dst, "wb") as f:
+                    shutil.copyfileobj(src, f)
+            _write_json_atomic(_list_file(out), {rel: info.file_size for rel, info in members.items()})
+        except Exception:
+            discard(out)
+            raise
     return out
+
+
+def _list_file(staged):
+    return os.path.join(os.path.dirname(staged), "清單.json")
+
+
+def discard(staged):
+    """丟掉 prepare 解開的暫存檔（只認得自己建的那種資料夾）"""
+    stage = os.path.dirname(staged)
+    if os.path.basename(stage).startswith(STAGE_PREFIX):
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _staged_files(staged):
+    """等工具列閒下來可能要好幾個小時，暫存檔會被系統清掉：少一個、大小不對就整包不換"""
+    sizes = read_json(_list_file(staged))
+    try:
+        if sizes and all(os.path.getsize(os.path.join(staged, rel)) == size for rel, size in sizes.items()):
+            return list(sizes)
+    except OSError:
+        pass
+    raise UpdateError("準備好的更新檔不完整（暫存檔可能被清掉了），下一輪重新下載")
+
+
+def _put(src, dst):
+    """先寫在旁邊再換上去：磁碟滿、斷電時，原本的檔還是完整的"""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".更新中"
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def apply_update(staged, install_dir, manifest):
     """換檔：先備份要被蓋掉的檔，出錯就整批還原。只新增、覆蓋，不刪這台的任何檔（紀錄、設定都留著）"""
+    files = _staged_files(staged)
+    version_file = os.path.join(install_dir, LOCAL_VERSION_FILE)
+    before = read_json(version_file) or {}
+    if before.get("更新中"):  # 上次換到一半被斷電：先退回完整的舊版，不然這次會把半新半舊的檔當成備份
+        _put_back(install_dir, before)
+        before = {k: v for k, v in before.items() if k not in ("更新中", "備份", "新增")}
     old_version = local_version(install_dir) or "未記錄"
     backup = os.path.join(install_dir, BACKUP_DIR, f"{old_version}_{datetime.now():%Y%m%d-%H%M%S}")
-    files = []
-    for root, _, names in os.walk(staged):
-        for n in names:
-            files.append(os.path.relpath(os.path.join(root, n), staged))
-    done = []
+    added = [rel for rel in files if not os.path.exists(os.path.join(install_dir, rel))]
+    plan = {"備份": backup, "新增": added}
     try:
+        os.makedirs(backup, exist_ok=True)
         for rel in files:
-            dst = os.path.join(install_dir, rel)
-            if os.path.exists(dst):
-                os.makedirs(os.path.dirname(os.path.join(backup, rel)), exist_ok=True)
-                shutil.copy2(dst, os.path.join(backup, rel))
-            done.append((rel, os.path.exists(dst)))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(os.path.join(staged, rel), dst)
+            if rel not in added:
+                _put(os.path.join(install_dir, rel), os.path.join(backup, rel))
+        # 動手前先記下備份在哪：換到一半斷電，也能用「回復」放回來
+        _write_json_atomic(version_file, {**before, **plan, "更新中": manifest["版本"]})
+        for rel in files:
+            _put(os.path.join(staged, rel), os.path.join(install_dir, rel))
+        _write_json_atomic(version_file, {"版本": manifest["版本"], "提交": manifest.get("提交", ""),
+                                          "更新時間": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), **plan})
     except OSError as ex:
-        _restore(backup, install_dir, done)
+        try:
+            _put_back(install_dir, plan)
+            _write_json_atomic(version_file, before)
+        except (OSError, UpdateError) as ex2:
+            raise UpdateError(f"換檔到一半失敗，而且沒有完全還原：{ex}；{ex2}。"
+                              f"請執行 python 自動更新.py 回復（備份在 {backup}）") from ex
+        shutil.rmtree(backup, ignore_errors=True)  # 已經全部放回去，這份跟現在一模一樣；不清的話每 30 分鐘多一份
         raise UpdateError(f"換檔到一半失敗，已還原舊版：{ex}") from ex
-    _write_json_atomic(os.path.join(install_dir, LOCAL_VERSION_FILE),
-                       {"版本": manifest["版本"], "提交": manifest.get("提交", ""),
-                        "更新時間": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "備份": backup})
     return backup
 
 
-def _restore(backup, install_dir, done):
-    """把這次已經換掉的檔放回去；原本沒有的新檔移到 _待刪（不刪檔）"""
-    for rel, existed in reversed(done):
-        dst = os.path.join(install_dir, rel)
+def _put_back(install_dir, info):
+    """把備份放回去，更新時多出來的檔移到 _待刪（不刪檔）。放不回去的最後一起報，重跑一次也沒關係"""
+    backup, failed = info["備份"], []
+    for root, _, names in os.walk(backup):
+        for n in names:
+            src = os.path.join(root, n)
+            rel = os.path.relpath(src, backup)
+            try:
+                _put(src, os.path.join(install_dir, rel))
+            except OSError as ex:
+                failed.append(f"{rel}（{ex}）")
+    for rel in info.get("新增", []):
+        src, trash = os.path.join(install_dir, rel), os.path.join(install_dir, "_待刪", rel)
         try:
-            if existed:
-                shutil.copy2(os.path.join(backup, rel), dst)
-            elif os.path.exists(dst):
-                trash = os.path.join(install_dir, "_待刪", rel)
+            if os.path.exists(src):
                 os.makedirs(os.path.dirname(trash), exist_ok=True)
-                os.replace(dst, trash)
+                os.replace(src, trash)
         except OSError as ex:
-            log(f"還原 {rel} 失敗：{ex!r}")
+            failed.append(f"{rel}（{ex}）")
+    if failed:
+        raise UpdateError(f"有 {len(failed)} 個檔沒放回去：{'、'.join(failed[:5])}")
 
 
 def rollback(install_dir):
-    """把最近一次更新前的備份放回去；回傳放回的是哪一份"""
+    """把最近一次更新前的備份放回去；回傳放回的是哪一份。退掉的那一版不會再自動裝回來"""
     info = read_json(os.path.join(install_dir, LOCAL_VERSION_FILE)) or {}
     backup = info.get("備份")
     if not backup or not os.path.isdir(backup):
         raise UpdateError("找不到上次更新前的備份")
-    for root, _, names in os.walk(backup):
-        for n in names:
-            src = os.path.join(root, n)
-            dst = os.path.join(install_dir, os.path.relpath(src, backup))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(src, dst)
+    _put_back(install_dir, info)
     old = os.path.basename(backup).rsplit("_", 1)[0]
     _write_json_atomic(os.path.join(install_dir, LOCAL_VERSION_FILE),
-                       {"版本": "" if old == "未記錄" else old, "回復自": info.get("版本", ""),
+                       {"版本": "" if old == "未記錄" else old, "回復自": info.get("更新中") or info.get("版本", ""),
                         "更新時間": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
     return backup
 
@@ -300,8 +397,8 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     try:
         if cmd == "發布":
-            if not setting("自動發布"):
-                print("本機設定.json 的「自動發布」沒打開，這台不上傳")
+            if (setting("自動發布") or "").strip() != "是":
+                print("本機設定.json 的「自動發布」不是「是」，這台不上傳")
                 return 0
             v = publish(HERE)
             print(f"已上傳新版本 {v} 到 GitHub" if v else "這一版已經上傳過")

@@ -483,7 +483,7 @@ class TextPanel(tk.Frame):
                 text, path, err = None, None, "發生未預期的錯誤"
             self._ui_q.put(lambda: self._youtube_done(url, text, path, err))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="工作中：看影片", daemon=True).start()
 
     def _youtube_done(self, url, text, path, err):
         self._ai_busy = False
@@ -515,7 +515,7 @@ class TextPanel(tk.Frame):
                 self._typing.paused = False
             self._ui_q.put(lambda: self._polish_done(status, msg))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="工作中：潤稿", daemon=True).start()
 
     def _polish_done(self, status, msg):
         self._ai_busy = False

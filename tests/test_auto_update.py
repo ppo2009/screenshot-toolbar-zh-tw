@@ -6,6 +6,7 @@ import os
 import queue
 import subprocess
 import sys
+import threading
 import tkinter as tk
 import urllib.parse
 import zipfile
@@ -18,6 +19,13 @@ sys.path[:0] = [os.path.join(HERE, '..'), os.path.join(HERE, '..', 'lib')]
 import 自動更新 as up  # noqa: E402
 
 pytestmark = pytest.mark.integration  # 會跑 git
+
+
+@pytest.fixture(autouse=True)
+def _own_temp(monkeypatch, tmp_path):
+    """暫存檔放測試自己的資料夾：以前每跑一次就在真的 %TEMP% 留下十幾份（踩坑 85）"""
+    monkeypatch.setattr(up.tempfile, "tempdir", str(tmp_path))
+
 
 ID = ["-c", "user.name=測試", "-c", "user.email=t@example.invalid"]
 # 在 pre-commit 裡跑時，git 會把作者、索引檔等環境變數傳下來，蓋過測試自己設的；先拿掉
@@ -213,7 +221,8 @@ def test_zip_version_must_match_release():
         up.prepare(REL, lambda url: _release_zip(files))
 
 
-@pytest.mark.parametrize("bad", ["../外面.py", "C:/Windows/x.py", "a/../../b.py"])
+@pytest.mark.parametrize("bad", ["../外面.py", "C:/Windows/x.py", "a/../../b.py", "/Users/x.bat", "//host/share/x.py", "\\Users\\x.bat",
+                                 "a//b.py", "./x.py", "x.py:流", "x.py "])
 def test_unsafe_zip_paths_rejected(bad):
     data = _release_zip({**GOOD, bad: "惡意"})
     with pytest.raises(up.UpdateError, match="不安全"):
@@ -241,7 +250,7 @@ def test_oversized_download_rejected(monkeypatch):
 
         def read(self, n):
             return b"x" * n
-    monkeypatch.setattr(up.urllib.request, "urlopen", lambda req, timeout: Resp())
+    monkeypatch.setattr(up._opener, "open", lambda req, timeout: Resp())
     with pytest.raises(up.UpdateError, match="大得不正常"):
         up._http_get("https://example.invalid/x", limit=10)
 
@@ -280,13 +289,207 @@ def test_rollback_puts_old_version_back(dev, public, other):
         up.rollback(str(other))  # 回復後沒有再上一份備份
 
 
-def test_cli_publish_without_setting_is_quiet(monkeypatch, capsys):
-    monkeypatch.setattr(up, "setting", lambda key: "")
+@pytest.mark.parametrize("value", ["", None, "否", "false", "0"])
+def test_cli_publish_only_when_set_to_yes(monkeypatch, capsys, value):
+    monkeypatch.setattr(up, "setting", lambda key: value)
     publish = Mock()
     monkeypatch.setattr(up, "publish", publish)
     assert up.main(["自動更新.py", "發布"]) == 0
     assert "不上傳" in capsys.readouterr().out
     publish.assert_not_called()
+
+
+# --- 2026-12-13 整套審查第二批（踩坑 85、86） ---
+
+def installed(dev, public, other):
+    """發布一版並裝到別台，回傳 (版本資料, fetch)"""
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    up.apply_update(up.prepare(m, fetch), str(other), m)
+    return m, fetch
+
+
+def test_rolled_back_version_is_not_installed_again(dev, public, other):
+    m, fetch = installed(dev, public, other)
+    up.rollback(str(other))
+    assert up.newer_release(str(other), fetch) is None
+    commit_change(dev, "VERSION = 2\n", "修好的版本")
+    up.publish(str(dev), str(public))
+    assert up.newer_release(str(other), fetch)["版本"] > m["版本"]  # 修好的新版照樣裝
+
+
+def test_rollback_moves_added_files_away(dev, public, other):
+    installed(dev, public, other)
+    assert (other / "截圖.pyw").exists()
+    up.rollback(str(other))
+    assert not (other / "截圖.pyw").exists() and (other / "_待刪" / "截圖.pyw").exists()
+    assert (other / "重整紀錄.txt").exists()
+
+
+def test_rollback_failure_says_so_and_can_be_retried(dev, public, other, monkeypatch):
+    installed(dev, public, other)
+    real = up.os.replace
+    monkeypatch.setattr(up.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError("鎖住")))
+    with pytest.raises(up.UpdateError, match="沒放回去"):
+        up.rollback(str(other))
+    monkeypatch.setattr(up.os, "replace", real)
+    up.rollback(str(other))
+    assert (other / "工具列.py").read_text(encoding="utf-8") == "VERSION = 0\n"
+
+
+@pytest.mark.parametrize("gone", ["全部", "一個檔", "變小"])
+def test_staged_files_cleaned_while_waiting(dev, public, other, gone):
+    """等閒置時暫存檔被系統清掉：不能一個檔都沒換卻記成新版"""
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    if gone == "全部":
+        up.discard(staged)
+    elif gone == "一個檔":
+        os.remove(os.path.join(staged, "工具列.py"))
+    else:
+        open(os.path.join(staged, "工具列.py"), "w").close()
+    with pytest.raises(up.UpdateError, match="不完整"):
+        up.apply_update(staged, str(other), m)
+    assert up.local_version(str(other)) == ""
+    assert (other / "工具列.py").read_text(encoding="utf-8") == "VERSION = 0\n"
+
+
+def test_version_file_write_failure_restores(dev, public, other, monkeypatch):
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    real = up._write_json_atomic
+
+    def fail_final(path, data):
+        if data.get("版本") == m["版本"]:
+            raise OSError("磁碟滿")
+        real(path, data)
+    monkeypatch.setattr(up, "_write_json_atomic", fail_final)
+    with pytest.raises(up.UpdateError, match="已還原"):
+        up.apply_update(staged, str(other), m)
+    assert (other / "工具列.py").read_text(encoding="utf-8") == "VERSION = 0\n"
+    assert not (other / "截圖.pyw").exists()
+    assert os.listdir(other / up.BACKUP_DIR) == []  # 還原完的備份不留，不會每 30 分鐘多一份
+
+
+def test_power_cut_mid_update_can_be_rolled_back(dev, public, other, monkeypatch):
+    """換到一半斷電：回復放得回來；工具列還開得起來的話，下一輪也會先退回完整舊版再換"""
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    real, n = up._put, []
+
+    class PowerCut(BaseException):
+        pass
+
+    def cut(src, dst):
+        if dst.startswith(str(other)) and up.BACKUP_DIR not in dst:
+            n.append(dst)
+            if len(n) == 4:
+                raise PowerCut
+        real(src, dst)
+    for recover in ("回復", "下一輪"):
+        n.clear()
+        monkeypatch.setattr(up, "_put", cut)
+        with pytest.raises(PowerCut):
+            up.apply_update(staged, str(other), m)
+        monkeypatch.setattr(up, "_put", real)
+        if recover == "回復":
+            up.rollback(str(other))
+            assert (other / "工具列.py").read_text(encoding="utf-8") == "VERSION = 0\n"
+            assert not (other / "截圖.pyw").exists()
+        else:
+            backup = up.apply_update(staged, str(other), m)
+            assert open(os.path.join(backup, "工具列.py"), encoding="utf-8").read() == "VERSION = 0\n"
+            assert not os.path.exists(os.path.join(backup, "截圖.pyw"))
+            assert up.local_version(str(other)) == m["版本"]
+
+
+def test_unrestorable_failure_is_not_called_restored(dev, public, other, monkeypatch):
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    real = up._put
+
+    def broken(src, dst):
+        if dst.endswith("工具列.py") and up.BACKUP_DIR not in dst:
+            raise OSError("鎖住")
+        real(src, dst)
+    monkeypatch.setattr(up, "_put", broken)
+    with pytest.raises(up.UpdateError, match="沒有完全還原.*回復"):
+        up.apply_update(staged, str(other), m)
+
+
+@pytest.mark.parametrize("mine", [".env", "本機設定.json", "修正詞庫.json", "_舊版/x.py", "版本.json", "LIB/PIL/x.py",
+                                  "工具列心跳_截圖.json", ".git/config"])
+def test_package_cannot_overwrite_this_pcs_files(mine):
+    with pytest.raises(up.UpdateError, match="自己的檔"):
+        up.prepare(REL, lambda url: _release_zip({**GOOD, mine: "x"}))
+
+
+def test_publish_refuses_this_pcs_files(dev, public):
+    (dev / "修正詞庫.json").write_text("{}", encoding="utf-8")
+    git(dev, "add", "-f", "修正詞庫.json")
+    git(dev, "commit", "-q", "-m", "不小心加進來")
+    with pytest.raises(up.UpdateError, match="修正詞庫"):
+        up.publish(str(dev), str(public))
+    assert git(public, "rev-list", "--count", "main") == "1"
+
+
+def test_zip_bomb_is_rejected(monkeypatch, tmp_path):
+    monkeypatch.setattr(up, "MAX_UNPACKED_BYTES", 1000)
+    with pytest.raises(up.UpdateError, match="大得不正常"):
+        up.prepare(REL, lambda url: _release_zip({**GOOD, "大.txt": "0" * 5000}))
+    assert not [n for n in os.listdir(tmp_path) if n.startswith(up.STAGE_PREFIX)]
+
+
+def test_discard_only_touches_its_own_folder(tmp_path):
+    keep = tmp_path / "重要" / "files"
+    keep.mkdir(parents=True)
+    up.discard(str(keep))
+    assert keep.exists()
+    staged = up.prepare(REL, lambda url: _release_zip(GOOD))
+    up.discard(staged)
+    assert not os.path.exists(os.path.dirname(staged))
+
+
+@pytest.mark.parametrize("url,ok", [("https://codeload.github.com/x", True), ("https://objects.githubusercontent.com/x", True),
+                                    ("http://github.com/x", False), ("https://evilgithub.com/x", False)])
+def test_redirect_only_to_github_https(url, ok):
+    req = up.urllib.request.Request("https://github.com/a")
+    if ok:
+        assert up._GitHubOnly().redirect_request(req, None, 302, "", {}, url).full_url == url
+    else:
+        with pytest.raises(up.UpdateError, match="別的網站"):
+            up._GitHubOnly().redirect_request(req, None, 302, "", {}, url)
+
+
+@pytest.mark.parametrize("bad", [None, 5, "../../x", "99999999"])
+def test_broken_version_value_does_not_block_updates(dev, public, other, bad):
+    up.publish(str(dev), str(public))
+    (other / up.LOCAL_VERSION_FILE).write_text(json.dumps({"版本": bad}), encoding="utf-8")
+    assert up.newer_release(str(other), fake_github(public))
+    assert up._parse_release(json.dumps({"版本": bad})) is None
+
+
+def test_fresh_download_is_not_updated_again(dev, public, other):
+    v = up.publish(str(dev), str(public))
+    (other / up.RELEASE_FILE).write_text(json.dumps({"版本": v}), encoding="utf-8")
+    assert up.newer_release(str(other), fake_github(public)) is None
+
+
+def test_stuck_git_does_not_hang_commit(monkeypatch):
+    def run(cmd, timeout=None, **kw):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(up.subprocess, "run", run)
+    with pytest.raises(up.UpdateError, match="fetch 超過"):
+        up._git(".", "fetch", "-q")
 
 
 def test_excluded_files_really_exist_in_this_repo():
@@ -336,6 +539,23 @@ def test_toolbar_waits_until_idle(monkeypatch):
         win.withdraw()
         win.update()
         assert mod.Toolbar._update_idle(root)  # 藏起來的不算
+        win.iconify()
+        win.update()
+        assert not mod.Toolbar._update_idle(root)  # 縮到工作列的對話還開著
+        win.destroy()
+        panel = tk.Frame(root)
+        dict_win = tk.Toplevel(panel)  # 詞庫管理掛在文字修正底下，不是工具列的第一層
+        dict_win.geometry("10x10+-6000+-6000")
+        dict_win.update()
+        assert not mod.Toolbar._update_idle(root)
+        dict_win.destroy()
+        stop = threading.Event()
+        job = threading.Thread(target=stop.wait, name="工作中：字幕")
+        job.start()
+        assert not mod.Toolbar._update_idle(root)  # 背景在做字幕、讀網頁
+        stop.set()
+        job.join()
+        assert mod.Toolbar._update_idle(root)
     finally:
         root.destroy()
 
@@ -352,6 +572,41 @@ def test_toolbar_applies_and_relaunches_when_idle(monkeypatch):
     apply_.assert_called_once()
     relaunch.assert_called_once()
     root.destroy.assert_called_once_with()
+
+
+def test_old_window_is_hidden_before_new_one_starts(monkeypatch):
+    """新的工具列看到舊視窗還在就會自己退出，所以要先藏起來；開不成要再顯示（踩坑 85）"""
+    mod = toolbar_mod()
+    monkeypatch.setattr(mod.自動更新, "apply_update", lambda *a: "備份")
+    monkeypatch.setattr(mod, "log", lambda *a: None)
+    root = tk.Tk()
+    try:
+        root.overrideredirect(True)
+        root.geometry("10x10+-6000+-6000")
+        root.update()
+        fake_toolbar(root)
+        seen = []
+
+        def relaunch(folder):
+            seen.append(mod.toolbar_window_alive(find=lambda: root.winfo_id()))
+            raise OSError("開不起來")
+        monkeypatch.setattr(mod.自動更新, "relaunch_toolbar", relaunch)
+        assert mod.toolbar_window_alive(find=lambda: root.winfo_id())
+        root._update_idle = lambda: True
+        mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存")
+        root.update()
+        assert seen == [False]
+        assert mod.toolbar_window_alive(find=lambda: root.winfo_id())
+    finally:
+        root.destroy()
+
+
+def test_long_jobs_are_named_so_update_waits():
+    """不能中斷的背景工作，執行緒名稱要用「工作中：」開頭，更新才知道要等"""
+    src = open(os.path.join(HERE, "..", "工具列.py"), encoding="utf-8").read()
+    src += open(os.path.join(HERE, "..", "文字修正.pyw"), encoding="utf-8").read()
+    for job in ("字幕", "救回錄影", "讀網頁", "看影片", "潤稿"):
+        assert f'name="工作中：{job}"' in src, job
 
 
 def test_toolbar_busy_postpones_and_failure_keeps_running(monkeypatch):

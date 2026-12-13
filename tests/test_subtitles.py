@@ -187,7 +187,7 @@ def _rec_toolbar(auto, monkeypatch):
     started = []
 
     class FakeThread:
-        def __init__(self, target, args=(), daemon=None):
+        def __init__(self, target, args=(), daemon=None, name=None):
             started.append((target, args))
 
         def start(self):

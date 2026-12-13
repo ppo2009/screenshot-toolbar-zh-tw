@@ -85,3 +85,10 @@ def test_no_hard_coded_machine_paths_in_program():
                 if pattern.search(line):
                     problems.append(f"{name}:{no}")
     assert problems == [], "這台電腦才有的路徑要寫進 本機設定.json：" + "、".join(problems)
+
+
+def test_file_saved_with_bom_still_works(tmp_path):
+    """記事本、PowerShell 存的 UTF-8 可能多一個 BOM，以前整份設定會被忽略（踩坑 88）"""
+    path = tmp_path / "本機設定.json"
+    path.write_text('{"ffmpeg": "D:/x.exe"}', encoding="utf-8-sig")
+    assert 本機設定.load(str(path), log=lambda t: None)["ffmpeg"] == "D:/x.exe"

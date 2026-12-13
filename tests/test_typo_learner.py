@@ -118,13 +118,17 @@ def test_model_error_skips_sentence_without_crash(learner, monkeypatch):
     assert learner.scan(broken) == {}
 
 
-def test_word_list_missing_keeps_candidate_only(learner, monkeypatch):
+def test_word_list_missing_saves_nothing_user_typed(learner, monkeypatch):
+    """沒有詞表就不學，也不能把使用者改過的字（可能是密碼）存進狀態檔；舊檔留下的要清掉（踩坑 89）"""
     monkeypatch.setattr(L, "typed_today", lambda state: [])
     learner.words_loader = lambda: None
+    learner._save_state({"candidates": {"OldPass1": "OldPass2"}})
     learner.self_fixed("依職", "一直")
+    learner.self_fixed("Secret12", "Secret34")
     assert learner.scan(None) == {}
     assert "依職" not in rules_in(learner)
-    assert learner._load_state()["candidates"]["依職"] == "一直"
+    saved = open(L.STATE_FILE, encoding="utf-8").read()
+    assert "Secret" not in saved and "OldPass" not in saved and "依職" not in saved
 
 
 def make_transcript(path, lines):

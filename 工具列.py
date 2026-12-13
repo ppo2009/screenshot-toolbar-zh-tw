@@ -442,7 +442,8 @@ class Toolbar(tk.Tk):
         self.after(300, self._rec_tick)
         leftovers = leftover_recordings()  # 這裡先拍下清單：等一下才開始的新錄影不會被當成沒收尾
         if leftovers:
-            threading.Thread(target=self._recover_worker, args=(leftovers, self.auto_subtitle.get()), daemon=True).start()
+            threading.Thread(target=self._recover_worker, name="工作中：救回錄影",
+                             args=(leftovers, self.auto_subtitle.get()), daemon=True).start()
 
     def _poll_events(self):
         """背景執行緒（快捷鍵、系統匣）只放佇列，這裡每 50 毫秒拿出來變成 Tk 事件。
@@ -520,7 +521,12 @@ class Toolbar(tk.Tk):
         """沒在截圖、編輯、錄影、重開 AI，也沒有開著的視窗（對話、釘圖、文字結果）才換：重開會把它們關掉"""
         if self.busy or self.rec_busy or self.rec_since is not None or self.reload_busy:
             return False
-        return not any(isinstance(w, tk.Toplevel) and w.winfo_viewable() for w in self.winfo_children())
+        if any(t.name.startswith("工作中：") for t in threading.enumerate()):  # 字幕、救回錄影、讀網頁、看影片、潤稿
+            return False
+        widgets = [self]
+        for w in widgets:  # 文字修正的視窗掛在更裡面，要一層一層往下找；縮到工作列的也算開著（踩坑 87）
+            widgets += w.winfo_children()
+        return not any(isinstance(w, tk.Toplevel) and w.state() != "withdrawn" for w in widgets)
 
     def _apply_update_when_idle(self, manifest, staged):
         if not self._update_idle():
@@ -532,10 +538,15 @@ class Toolbar(tk.Tk):
             self._update_running = False
             log(f"自動更新換檔沒成功，維持原本版本：{ex!r}")
             return
+        finally:
+            自動更新.discard(staged)
         log(f"自動更新：已換成 {manifest['版本']}（舊檔備份在 {backup}），重開工具列")
+        self.withdraw()  # 先藏起來：新的看到舊視窗還在，會以為已經有一條在用就自己退出（踩坑 85）
+        self.update_idletasks()
         try:
             自動更新.relaunch_toolbar(HERE)
         except Exception as ex:
+            self.deiconify()
             self._update_running = False
             log(f"自動更新後重開工具列失敗，下次開機會用新版：{ex!r}")
             return
@@ -897,7 +908,8 @@ class Toolbar(tk.Tk):
                     self.rec_since = None
                     self.flash("✓ 已存影片" if value else "✗ 存檔失敗", self.rec_btn)
                     if value and self.auto_subtitle.get():
-                        threading.Thread(target=self._subtitle_worker, args=(value,), daemon=True).start()
+                        threading.Thread(target=self._subtitle_worker, name="工作中：字幕", args=(value,),
+                                         daemon=True).start()
                 elif kind == "error":
                     self.rec_since = None
                     self.flash(value, self.rec_btn)
@@ -1031,7 +1043,7 @@ class Toolbar(tk.Tk):
                 return
             TextWindow(self, result["out"])
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name="工作中：讀網頁", daemon=True).start()
         self.after(200, poll)
 
     def _hotkey_loop(self):

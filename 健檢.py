@@ -14,6 +14,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "lib")]
 LIB_PACKAGES = ("PIL", "comtypes")  # launch_tool 開的工具列讀不到使用者的套件資料夾，一定要在 lib 裡
 FILES = ("截圖.pyw", "工具列.py", "啟動截圖工具.pyw", "文字修正.pyw", "修正詞庫.json")
 TASK_NAME = "截圖工具列_登入啟動"
+SWITCHES = ("自動發布",)  # 是／否的開關，不是路徑
 CREATED_ON_FIRST_USE = ("AI花費帳本",)  # 第一次用才建立，沒有不算錯
 BEAT_FRESH_SECONDS = 120  # 心跳每 60 秒寫一次
 
@@ -32,6 +33,8 @@ def run_checks(here=HERE, settings=None, find_ffmpeg=None, run=subprocess.run, n
     for key, value in settings.items():
         if not value:
             out.append((f"本機設定「{key}」", "SKIP", "留空：這台沒有這個功能"))
+        elif key in SWITCHES:
+            out.append((f"本機設定「{key}」", "OK", "開" if value.strip() == "是" else "關（只有填「是」才算開）"))
         elif os.path.exists(value):
             out.append((f"本機設定「{key}」", "OK", ""))
         elif key in CREATED_ON_FIRST_USE:

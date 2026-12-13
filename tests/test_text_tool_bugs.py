@@ -168,7 +168,7 @@ def test_youtube_note_save_failure_keeps_result(monkeypatch):
     done = []
 
     class Thread:
-        def __init__(self, target, daemon):
+        def __init__(self, target, daemon, name=None):
             self.target = target
 
         def start(self):

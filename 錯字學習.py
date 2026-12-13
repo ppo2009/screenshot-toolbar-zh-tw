@@ -221,9 +221,7 @@ class TypoLearner:
         with self._lock:
             found, self.pending = list(self.pending), []
         fixes = {w: r for w, r in found if safe_rule(w, r, words, rules, blocked) and fix_forms_word(w, r, words)}
-        for wrong, right in found:
-            if words is None:
-                state.setdefault("candidates", {})[wrong] = right
+        state.pop("candidates", None)  # 舊版沒有詞表時會把改過的字原樣存起來，可能是密碼；沒人讀它，拿掉（踩坑 89）
         for text in typed_today(state):
             if chat is None:
                 break

@@ -165,8 +165,11 @@ def test_rotated_window_stays_on_screen(monkeypatch, pos, moved):
                     winfo_x=lambda: pos[0], winfo_y=lambda: pos[1], geometry=placed.append)
     monkeypatch.setattr(編輯畫面, "monitor_dpi_at_cursor", lambda: 96)
     left = 2000 if pos[0] >= 2000 else 0  # 兩個螢幕：看視窗現在在哪一個
-    monkeypatch.setattr(編輯畫面, "monitor_info_at", lambda x, y: SimpleNamespace(
-        rcWork=SimpleNamespace(left=left, top=0, right=left + 1000, bottom=800)))
+
+    def monitor(x, y):
+        at_left = 2000 if x >= 2000 else 0
+        return SimpleNamespace(rcWork=SimpleNamespace(left=at_left, top=0, right=at_left + 1000, bottom=800))
+    monkeypatch.setattr(編輯畫面, "monitor_info_at", monitor)
     e._keep_in_work()
     assert bool(placed) is moved
     if placed:

@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from http.client import HTTPException
 from collections import namedtuple
 
 import keys_win
@@ -31,7 +32,10 @@ TICK = 0.25             # 閒置時幾秒看一次
 TICK_TYPING = 0.1       # 正在打字時看勤一點
 STUCK_LIMIT = 30        # 背景工作幾秒沒往下走算卡住（模型第一次載入約 25 秒、請求上限 15 秒，都比它短）
 STUCK_CHECK = 5
-SEND_MODEL_BUDGET = 1.2  # 送出前最多問模型幾秒；Enter 最多留 2 秒，要留時間替換
+SEND_MODEL_BUDGET = 1.2  # 送出前超過這麼久就不再問下一句；Enter 最多留 2 秒，要留時間替換
+SEND_MODEL_LIMIT = 1.5  # 已經問出去的，送出前最多等到這裡，再久就當沒問到（踩坑 91）
+CHAT_TIMEOUT = 15
+LAND_WAIT = 0.3         # 送字出去後最多等幾秒讀回來確認；慢的程式還沒收到就選下一個，字會打到別的地方（踩坑 90）
 MAX_FIELD = 20000       # 太長的文件不處理
 MIN_HAN = 4             # 太短的句子看不出前後文
 PASTE_MIN_HAN = 6       # 沒在選字時一次多出這麼多中文字，當成貼上的（注音選字是邊打邊讀到，不會一次跳這麼多）
@@ -84,16 +88,11 @@ class LocalModel:
     def available(self) -> bool:
         return os.path.exists(self.exe) and os.path.exists(self.model)
 
-    def _ensure(self, wait=True):
-        """wait=False 給打字改字用：別人正在啟動模型就馬上放棄，先只用詞庫，不能讓打字卡住（11/06 22:42 卡了 53 秒）"""
+    def _ensure(self):
         if self._healthy():
             return
-        if not self._start_lock.acquire(blocking=wait):
-            raise OSError("校對模型正在啟動")
-        try:
+        with self._start_lock:
             self._ensure_locked()
-        finally:
-            self._start_lock.release()
 
     def _ensure_locked(self):
         if self._healthy():
@@ -104,7 +103,7 @@ class LocalModel:
             raise OSError("校對模型剛啟動失敗，稍後再試")
         self.stop()
         self.last_used = time.monotonic()  # 先記時間：正在載入不算閒置，否則會被閒置檢查當場關掉
-        self.proc = subprocess.Popen(
+        proc = self.proc = subprocess.Popen(
             [self.exe, "-m", self.model, "--host", "127.0.0.1", "--port", str(self.port), "-ngl", "0", "-t", "6",
              "-c", "2048", "-np", "1", "--no-webui"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -115,22 +114,44 @@ class LocalModel:
         while time.monotonic() < end:
             if self._healthy():
                 return
+            if self.proc is not proc:  # 載入途中被關掉（工具列要結束、使用者關掉開關）：不是壞掉，不用等重試時間
+                raise OSError("校對模型啟動到一半被關掉")
+            if proc.poll() is not None:
+                break  # 一啟動就掛掉（檔案壞、記憶體不夠）：再等也不會好
             time.sleep(0.3)
         self.stop()
         self.retry_at = self.clock() + RETRY_WAIT
-        raise OSError("校對模型啟動逾時")
+        raise OSError("校對模型啟動失敗或逾時")
 
-    def ensure_ready(self, wait=True):
-        self._ensure(wait)
+    def ensure_ready(self):
+        """模型沒開就開、等它載入（可能要一分鐘）；只能在背景呼叫，不能在打字那條路上"""
+        self._ensure()
         self.last_used = time.monotonic()
 
-    def chat(self, messages, max_tokens) -> str:
-        self.ensure_ready(wait=False)
+    def chat_when_ready(self, messages, max_tokens) -> str:
+        """給背景工作（錯字學習）用：先等模型開好再問"""
+        self.ensure_ready()
+        return self.chat(messages, max_tokens)
+
+    def chat(self, messages, max_tokens, deadline=None) -> str:
+        """給打字改字用：模型沒開好就馬上放棄、先只用詞庫，不能讓打字卡住（11/06 22:42 卡了 53 秒）。
+        deadline＝最晚等到什麼時候（time.monotonic）"""
+        if deadline is not None and time.monotonic() >= deadline:
+            raise OSError("來不及問校對模型")
+        if not self._healthy():
+            raise OSError("校對模型沒開或正在啟動")
+        self.last_used = time.monotonic()
+        wait = CHAT_TIMEOUT if deadline is None else min(CHAT_TIMEOUT, deadline - time.monotonic())
+        if wait <= 0:
+            raise OSError("來不及問校對模型")
         body = json.dumps({"messages": messages, "temperature": 0, "max_tokens": max_tokens}).encode()
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", body,
                                      {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return json.load(r)["choices"][0]["message"]["content"].strip()
+        try:
+            with urllib.request.urlopen(req, timeout=wait) as r:
+                return json.load(r)["choices"][0]["message"]["content"].strip()
+        except HTTPException as ex:  # 回到一半斷線：跟連不上一樣處理
+            raise OSError("校對模型回應中斷") from ex
 
     def stop(self):
         if self.proc is not None:
@@ -181,7 +202,9 @@ class TypingWatch:
         self.rejected = set()   # 董事長用 Ctrl+Z 退回的改法，之後不要再改一次
         self.undo_text = None   # 改字前的整段文字：字變回這樣就是被復原了
         self.undo_pairs = []
-        self.committed_text = None  # 按 Enter 確定選字時輸入框裡的字
+        self.undo_key = None    # 是哪個輸入框；別的輸入框剛好有一樣的字不算復原
+        self.committed = None   # 按 Enter 確定選字時的（輸入框, 裡面的字）
+        self.model_deadline = None  # 送出前問模型最晚等到什麼時候；平常不限
 
     def _reset(self):
         self.key, self.text, self.used_ime, self.dirty = None, "", False, False
@@ -207,7 +230,7 @@ class TypingWatch:
                 return
             if field.composing:
                 step = "選字中，放行確定"
-                self.committed_text = field.text  # 這個 Enter 確定選字；之後字沒變就算已確定
+                self.committed = (field.key, field.text)  # 這個 Enter 確定選字；之後字沒變就算已確定
                 return
             if field.has_selection or not self.used_ime:
                 step = "有反白或不是注音打的，直接放行"
@@ -225,9 +248,12 @@ class TypingWatch:
         """輸入框的「選字中」在按 Enter 確定後不會更新（23:04:59 確定後連續 4 秒都還回報選字中，直到字清空）。
         所以按過確定、字又沒變，就算已確定"""
         field = self.ui.read()
-        if field is not None and field.composing and field.text == self.committed_text:
-            return field._replace(composing=False)
-        return field
+        if field is None or self.committed is None:
+            return field
+        if (field.key, field.text) != self.committed:
+            self.committed = None  # 字動過了：之後又打出一樣的字，是新的選字，不能還當成已確定
+            return field
+        return field._replace(composing=False)
 
     def _step(self):
         stamp = self.ui.input_stamp()
@@ -258,7 +284,7 @@ class TypingWatch:
             self.used_ime, self.dirty, self.text, self.changed_at = True, True, field.text, now
             return
         if field.text != self.text:
-            if field.text == self.undo_text:
+            if field.text == self.undo_text and field.key == self.undo_key:
                 self.rejected.update(self.undo_pairs)
                 self.undo_text, self.undo_pairs = None, []
             if not field.text.strip():
@@ -292,6 +318,7 @@ class TypingWatch:
         fixes, added = [], []
         seen = old = short = 0
         started = time.monotonic()
+        self.model_deadline = started + SEND_MODEL_LIMIT if sending else None
         for start, end in 打字校對.sentences(field.text):
             seen += 1
             sentence = field.text[start:end]
@@ -315,7 +342,9 @@ class TypingWatch:
             self.used_ime = self.dirty = False
             return
         latest = self._read()  # 模型想的這段時間人可能又動了：有任何變化就放棄，等下一次停手
-        moved = not sending and (self.ui.input_stamp() != stamp or not self.ui.modifiers_released())
+        # 送出時 Enter 可能已經因為時間到被放行：那則訊息已經送出去了，再改會改到空的或下一則
+        moved = not self.ui.modifiers_released() or (
+            not self.gate.holding if sending else self.ui.input_stamp() != stamp)
         if (latest is None or latest.key != field.key or latest.text != field.text or latest.composing
                 or latest.has_selection or moved):
             write_note(f"改字取消：找到 {len(fixes)} 處，但輸入框內容或按鍵動過了")
@@ -326,7 +355,14 @@ class TypingWatch:
         done = []
         write_note(f"開始替換 {len(fixes)} 處")
         for start, end, wrong, right in fixes:
-            if self.ui.replace(start, end, wrong, right):
+            if sending and not self.gate.holding:
+                write_note("Enter 已經放行，剩下的不改")
+                break
+            replaced = self.ui.replace(start, end, wrong, right)
+            if replaced is None:  # 送出去了但讀不回來：對方程式太慢，再往下改會打到別的位置
+                write_note("送出的字沒有等到落地，剩下的不改")
+                break
+            if replaced:
                 done.append((wrong, right))
             else:
                 write_note(f"替換失敗：{wrong}→{right}（位置對不上或輸入框不接受）")
@@ -334,12 +370,13 @@ class TypingWatch:
         write_note(f"替換結束：成功 {len(done)} 處")
         fresh = self.ui.read()
         if fresh is not None:
-            self.text = self.committed_text = self.stable_text = fresh.text  # 改過字：這段字還是已確定，舊的選字狀態不算
+            self.text = self.stable_text = fresh.text
+            self.committed = (fresh.key, fresh.text)  # 改過字：這段字還是已確定，舊的選字狀態不算
             self._mark_all_checked(fresh.text)
         self.used_ime = self.dirty = False
         self.last_input = self.ui.input_stamp()
         if done:
-            self.undo_text, self.undo_pairs = field.text, done
+            self.undo_text, self.undo_pairs, self.undo_key = field.text, done, field.key
             self.notify(done)
 
 
@@ -375,6 +412,7 @@ class WindowsUI:
         self.U = U
         self.auto = create_uia(U)[0]  # 第二個值（有沒有設好時間上限）只給測試核對，這裡用不到
         self._caret = None
+        self._key = None  # 上一次讀的是哪個輸入框；替換前要確認焦點還在它上面
 
     def input_stamp(self):
         return keys_win.last_input_tick()
@@ -414,8 +452,8 @@ class WindowsUI:
                 current = selection.GetElement(0)
                 has_selection = bool(current.GetText(1))
                 self._caret = self._offset(doc, current)
-            key = (element.CurrentProcessId, tuple(element.GetRuntimeId() or ()))
-            return Field(key, text, composing, has_selection)
+            self._key = self._element_key(element)
+            return Field(self._key, text, composing, has_selection)
         except Exception:  # 對方程式關掉、不支援：當作沒有輸入框，這輪不做事
             return None
 
@@ -425,10 +463,21 @@ class WindowsUI:
         head.MoveEndpointByRange(U.TextPatternRangeEndpoint_End, current, U.TextPatternRangeEndpoint_Start)
         return len(head.GetText(MAX_FIELD))
 
+    @staticmethod
+    def _element_key(element):
+        return element.CurrentProcessId, tuple(element.GetRuntimeId() or ())
+
+    def _same_field(self):
+        """焦點所在的輸入框；已經不是剛才讀的那一個，或變成密碼欄，就丟錯（踩坑 90）"""
+        element = self.auto.GetFocusedElement()
+        if element is None or element.CurrentIsPassword or self._element_key(element) != self._key:
+            raise OSError("焦點換到別的地方")
+        return element
+
     def _range_at(self, start: int, length: int):
         U = self.U
         # 每次重抓：改過字之後，輸入框可能重畫內容，舊的範圍就失效了，游標會放不回去
-        pattern = self.auto.GetFocusedElement().GetCurrentPattern(U.UIA_TextPatternId)
+        pattern = self._same_field().GetCurrentPattern(U.UIA_TextPatternId)
         r = pattern.QueryInterface(U.IUIAutomationTextPattern).DocumentRange
         r.MoveEndpointByRange(U.TextPatternRangeEndpoint_End, r, U.TextPatternRangeEndpoint_Start)
         if start:
@@ -437,15 +486,31 @@ class WindowsUI:
             r.MoveEndpointByUnit(U.TextPatternRangeEndpoint_End, U.TextUnit_Character, length)
         return r
 
-    def replace(self, start, end, wrong, right) -> bool:
+    def _landed(self, start, right) -> bool:
+        end = time.monotonic() + LAND_WAIT
+        while True:
+            try:
+                if self._range_at(start, len(right)).GetText(len(right) + 1) == right:
+                    return True
+            except Exception:
+                pass  # 輸入框正在重畫：再看一次
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.01)
+
+    def replace(self, start, end, wrong, right):
+        """True＝改好了；False＝沒有動手；None＝字送出去了，但沒有讀回來確認"""
         try:
             r = self._range_at(start, end - start)
             if r.GetText(end - start + 1) != wrong:  # 位置算出來對不上就不動手
                 return False
             r.Select()
-            return keys_win.send_unicode(right)
+            self._same_field()  # 送字前最後看一次：選取的這一下也可能讓焦點換掉
+            if not keys_win.send_unicode(right):
+                return False
         except Exception:
             return False
+        return True if self._landed(start, right) else None
 
     def restore_caret(self):
         if self._caret is None:
@@ -491,6 +556,7 @@ class TypingWatcher:
         self._thread = None
         self.paused = False  # 原地潤稿正在全選、貼上時暫停
         self._warm_after = 0.0
+        self._watch = None
         self.model = LocalModel()
         self.words = 打字校對.WordList()  # 詞表由這裡保管，改字時傳下去（2026-11-15 不再放全域）
 
@@ -508,7 +574,10 @@ class TypingWatcher:
         self.model.stop()
 
     def _correct(self, text):
-        chat = self.model.chat if self.model.available() else None
+        chat = None
+        if self.model.available():
+            deadline = self._watch.model_deadline if self._watch else None
+            chat = lambda messages, n: self.model.chat(messages, n, deadline)  # noqa: E731
         return 打字校對.correct_sentence(text, self._get_rules(), chat, self.words.get())
 
     def _quick(self, text):
@@ -554,9 +623,10 @@ class TypingWatcher:
     def _run(self):
         self._beat = time.monotonic()
         gate = 送出把關.SendGate(keys_win.send_enter, keys_win.foreground_window)
-        hook = 送出把關.KeyboardHook(gate, keys_win.modifier_down, write_note, replay=keys_win.replay_key_down)
+        hook = 送出把關.KeyboardHook(gate, keys_win.modifier_down, write_note, replay=keys_win.replay_key_down,
+                                 shift_only=keys_win.only_shift_down)
         try:
-            watch = TypingWatch(WindowsUI(), self._correct, self._fixed, gate=gate, quick=self._quick)
+            watch = self._watch = TypingWatch(WindowsUI(), self._correct, self._fixed, gate=gate, quick=self._quick)
             if self._on_self_fix:
                 watch.on_self_fix = self._on_self_fix
         except Exception as ex:

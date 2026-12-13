@@ -78,8 +78,12 @@ def test_selection_only_processes_selected_text():
 
 def test_switching_window_does_not_paste():
     """等 AI 時換了視窗：不貼（不會貼錯地方），結果留在剪貼簿"""
-    d = FakeDeps(switch_window=True)
-    status, msg = inplace_polish.run("潤稿", fake_ai, d)
+    d = FakeDeps()
+
+    def slow_ai(mode, text):
+        d.window = 999  # 等 AI 的時候切走
+        return fake_ai(mode, text)
+    status, msg = inplace_polish.run("潤稿", slow_ai, d)
     assert status == "clipboard" and "V" not in d.sent
     assert d.box == "我以經打完字了" and d.clip.startswith("〔潤稿〕")
     assert "Ctrl+V" in msg

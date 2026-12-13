@@ -106,6 +106,13 @@ def 影片大小(ffmpeg, 影片, run=subprocess.run):
     return (int(m.group(1)), int(m.group(2))) if m else (1920, 1080)
 
 
+def 有聲音(ffmpeg, 影片, run=subprocess.run):
+    """抓不到電腦聲音、也沒有麥克風時，存下來的影片沒有音軌；直接拿去辨識會出錯，其實只是沒有語音"""
+    r = run([ffmpeg, "-hide_banner", "-i", 影片], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW)
+    return "Audio:" in (r.stderr or "")
+
+
 def 燒字幕指令(ffmpeg, 影片, srt名, 輸出, 編碼器):
     濾鏡 = (f"subtitles={srt名}:fontsdir='C\\:/Windows/Fonts':force_style='FontName=Microsoft JhengHei,"
           f"FontSize={round(字幕字高比例 * 288)},Outline=2,Shadow=0,MarginV=14'")
@@ -156,9 +163,15 @@ def 主程式(參數=None):
     p.add_argument("--ffmpeg", required=True)
     p.add_argument("--模型", required=True)
     a = p.parse_args(參數)
+    a.影片 = os.path.abspath(a.影片)  # 燒字幕是在暫存資料夾裡執行 ffmpeg，相對路徑到那裡就找不到
+    if os.path.exists(a.ffmpeg):  # 只寫「ffmpeg」（靠 PATH 找）的不能動
+        a.ffmpeg = os.path.abspath(a.ffmpeg)
     根, _ = os.path.splitext(a.影片)
     try:
         寬, 高 = 影片大小(a.ffmpeg, a.影片)
+        if not 有聲音(a.ffmpeg, a.影片):
+            print(json.dumps({"狀態": "沒有語音", "語言": ""}, ensure_ascii=False))
+            return 0
         條目, 語言 = 辨識(a.影片, a.模型, 每行字數(寬, 高))
         if not 條目:
             print(json.dumps({"狀態": "沒有語音", "語言": 語言}, ensure_ascii=False))

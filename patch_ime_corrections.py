@@ -83,7 +83,17 @@ def load_corrections(json_path):
     """讀修正詞庫（{錯字: 正確詞}），忽略 _ 開頭的說明欄位"""
     with open(json_path, encoding='utf-8-sig') as f:  # 錯字學習寫的詞庫開頭有 BOM（踩坑 57）
         raw = json.load(f)
-    corrections = {k: v for k, v in raw.items() if not k.startswith('_')}
+    corrections, skipped = {}, []
+    for k, v in raw.items():
+        if k.startswith('_'):
+            continue
+        # 注音詞庫一筆最多 8 個字、一個字 2 個位元組；超過的原本寫到一半才出錯
+        if isinstance(v, str) and 1 <= len(v) <= 8 and all(ord(c) <= 0xFFFF for c in k + v):
+            corrections[k] = v
+        else:
+            skipped.append(k)
+    if skipped:
+        print(f"[略過] {len(skipped)} 筆放不進注音詞庫（要 1～8 個字、不能有表情符號）")
     print(f"詞庫載入：{len(corrections)} 對修正詞（{json_path}）")
     return corrections
 

@@ -10,10 +10,10 @@ from tkinter import filedialog, messagebox
 import claude_ai  # AI 看圖、改圖（和文字修正共用）
 from PIL import Image, ImageTk
 from AI對話 import AI_IMAGE_MAX_SIDE, ChatWindow, image_to_ai_png
-from 圖片標注 import (MIN_OP_SIZE, MIN_STEP_RADIUS, MOSAIC_BRUSH, STEP_RADIUS, _dist_to_segment, apply_ai_actions,
+from 圖片標注 import (MIN_OP_SIZE, MIN_STEP_RADIUS, MOSAIC_BRUSH, STEP_RADIUS, _dist_to_segment, apply_ai_actions, move_side, stroke_width,
                       next_step_number, quick_edit_actions, render_ops, scale_ai_ops, step_op_bbox, text_op_bbox)
 from 工具紀錄 import log
-from 文字辨識 import TextWindow, run_ocr_async
+from 文字辨識 import OCR_FAIL_PREFIX, TextWindow, run_ocr_async
 from 螢幕視窗 import cursor_monitor_info, dark_title_bar_soon, monitor_dpi_at_cursor, window_frame_heights
 
 user32 = ctypes.windll.user32
@@ -44,6 +44,7 @@ class Editor(tk.Toplevel):
         self.selected_idx = None        # 選取工具：目前選中的 op index
         self._sel_drag_last = None      # 選取工具：上一個拖曳位置（圖像座標）
         self._sel_resize_handle = None  # 選取工具：正在拖曳的角落控制點
+        self._sel_resize_from = None    # 選取工具：開始縮放時的（位置, 標注原樣）
         self._sel_changed = False       # 選取工具：這次拖曳記過復原了沒
         self._undo_stack = []  # 復原紀錄：每次動手前的（底圖, 標注）
 
@@ -56,7 +57,7 @@ class Editor(tk.Toplevel):
         work = cursor_monitor_info().rcWork
         ww, wh = work.right - work.left, work.bottom - work.top
         w, h = self.base.size
-        self._work_wh = (ww, wh)
+        self._work, self._work_wh = work, (ww, wh)
         self.s = self._fit_scale()
 
         font = ("Microsoft JhengHei UI", 10)
@@ -186,6 +187,7 @@ class Editor(tk.Toplevel):
         self._chrome_h = self.winfo_reqheight() - self.canvas.winfo_reqheight() + top_frame + bottom_frame
         if self.canvas.winfo_reqheight() + self._chrome_h > wh:
             self._refit_canvas()
+            self.redraw()  # 畫布縮小了，圖也要照新的比例重畫，不然右邊和下面會被切掉、點的位置也對不上
             self.update_idletasks()
         x = work.left + (ww - self.winfo_width()) // 2
         y = work.top + (wh - self.winfo_reqheight() - top_frame - bottom_frame) // 2
@@ -207,6 +209,16 @@ class Editor(tk.Toplevel):
         self.s = self._fit_scale()
         w, h = self.base.size
         self.canvas.configure(width=int(w * self.s), height=int(h * self.s))
+
+    def _keep_in_work(self):
+        """旋轉、裁切後視窗變寬或變高，超出螢幕就搬回正中間；沒超出就不動它"""
+        self.update_idletasks()
+        work, (ww, wh) = self._work, self._work_wh
+        top, bottom = window_frame_heights(monitor_dpi_at_cursor())
+        w, h = self.winfo_reqwidth(), self.winfo_reqheight() + top + bottom
+        x, y = self.winfo_x(), self.winfo_y()
+        if x < work.left or y < work.top or x + w > work.right or y + h > work.bottom:
+            self.geometry(f"+{max(work.left, work.left + (ww - w) // 2)}+{max(work.top, work.top + (wh - h) // 2)}")
 
     # --- 介面小零件 ---
     def _button(self, parent, text, cmd, font, fg=None):
@@ -307,6 +319,7 @@ class Editor(tk.Toplevel):
                 h = self._hit_resize_handle(e.x, e.y)
                 if h:
                     self._sel_resize_handle = h
+                    self._sel_resize_from = (p, dict(self.ops[self.selected_idx]))
                     self._sel_drag_last = p
                     self._sel_changed = False
                     return
@@ -341,7 +354,10 @@ class Editor(tk.Toplevel):
                     self._remember()
                     self._sel_changed = True
                 if getattr(self, '_sel_resize_handle', None):
-                    self._resize_op(self.selected_idx, self._sel_resize_handle, dx, dy)
+                    # 每次都從開始的樣子重算：一點一點加的話，慢慢拉時每步不到 1 的零頭會被捨掉，字永遠拉不大
+                    start, original = self._sel_resize_from
+                    self.ops[self.selected_idx] = dict(original)
+                    self._resize_op(self.selected_idx, self._sel_resize_handle, p[0] - start[0], p[1] - start[1])
                 else:
                     self._shift_op(self.selected_idx, dx, dy)
                 self._sel_drag_last = p
@@ -447,6 +463,7 @@ class Editor(tk.Toplevel):
         self.base, self.ops = old_base, old_ops
         if size_changed:
             self._refit_canvas()
+            self._keep_in_work()
         self.selected_idx = None
         self.redraw()
 
@@ -469,8 +486,10 @@ class Editor(tk.Toplevel):
                 if _dist_to_segment(px, py, x0, y0, x1, y1) < THRESH + op["width"]:
                     return i
             elif kind in ("pen", "marker", "mosaic_pen"):
-                thresh = THRESH + op["width"] / 2
+                thresh = THRESH + stroke_width(op) / 2
                 pts = op["points"]
+                if len(pts) == 1:  # 只點一下的筆畫
+                    pts = pts * 2
                 for j in range(len(pts) - 1):
                     ax, ay = pts[j]
                     bx, by = pts[j + 1]
@@ -494,7 +513,7 @@ class Editor(tk.Toplevel):
             pts = op["points"]
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
-            pad = op["width"]
+            pad = stroke_width(op) / 2
             return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
         return None
 
@@ -561,22 +580,19 @@ class Editor(tk.Toplevel):
             op["r"] = max(MIN_STEP_RADIUS, round(op["r"] + grow))
         elif kind == "arrow":
             x0, y0, x1, y1 = op["line"]
-            if handle in ('nw', 'sw'): x0 += dx; y0 += dy
-            else:                      x1 += dx; y1 += dy
+            # 抓哪個角就動那一邊的端點；箭頭可能是從右往左、從下往上畫的，不能固定當成終點在右下
+            x0, x1 = move_side(x0, x1, dx, 'w' in handle)
+            y0, y1 = move_side(y0, y1, dy, 'n' in handle)
             op["line"] = (x0, y0, x1, y1)
         elif kind in ("pen", "marker", "mosaic_pen"):
-            # 以邊界框 se 角落等比縮放所有點
+            # 只能拉右下角；用筆畫真正的點算，外框多留的筆寬不能一起縮放
             if handle != 'se':
                 return
-            bbox = self._op_bbox(op)
-            if not bbox:
-                return
-            bx0, by0, bx1, by1 = bbox
-            bw, bh = bx1 - bx0, by1 - by0
-            if bw < 1 or bh < 1:
-                return
-            sx = (bw + dx) / bw
-            sy = (bh + dy) / bh
+            xs, ys = [p[0] for p in op["points"]], [p[1] for p in op["points"]]
+            bx0, by0, bw, bh = min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+            # 最小留 MIN_OP_SIZE：縮成一條線或翻面之後，就再也拉不回原本的形狀
+            sx = max(bw + dx, min(bw, MIN_OP_SIZE)) / bw if bw >= 1 else 1
+            sy = max(bh + dy, min(bh, MIN_OP_SIZE)) / bh if bh >= 1 else 1
             op["points"] = [(bx0 + (x - bx0) * sx, by0 + (y - by0) * sy)
                             for x, y in op["points"]]
 
@@ -607,7 +623,7 @@ class Editor(tk.Toplevel):
             if self.winfo_exists():
                 self.ocr_btn.configure(text="🔤 文字擷取")
                 self.canvas.delete(mark)
-            TextWindow(self.master, text)
+            TextWindow(self.master, text, failed=text.startswith(OCR_FAIL_PREFIX))
 
         run_ocr_async(self, self.base.crop(box), show)  # 用原圖辨識，畫上去的線不會干擾
 
@@ -628,9 +644,9 @@ class Editor(tk.Toplevel):
             try:
                 result["text"] = claude_ai.describe_image(mode, png, claude_ai.load_api_key())
             except claude_ai.AIError as ex:
-                result["text"] = f"（AI {mode}失敗：{ex}）"
+                result.update(failed=True, text=f"（AI {mode}失敗：{ex}）")
             except Exception:
-                result["text"] = f"（AI {mode}失敗：發生未預期的錯誤）"
+                result.update(failed=True, text=f"（AI {mode}失敗：發生未預期的錯誤）")
 
         def poll():
             if "text" not in result:
@@ -640,10 +656,11 @@ class Editor(tk.Toplevel):
                 self.ai_btn.configure(text="✨ AI 看圖")
             if hasattr(self.master, "_last_ai_mode"):
                 self.master._last_ai_mode = mode
-            if mode == "白話解釋":
+            failed = result.get("failed", False)
+            if mode == "白話解釋" and not failed:
                 ChatWindow(self.master, png, result["text"])
             else:
-                TextWindow(self.master, result["text"])
+                TextWindow(self.master, result["text"], failed=failed)
 
         threading.Thread(target=work, daemon=True).start()
         self.after(200, poll)
@@ -684,6 +701,7 @@ class Editor(tk.Toplevel):
         k = min(1.0, AI_IMAGE_MAX_SIDE / max(current.size))
         sw, sh = max(1, int(current.width * k)), max(1, int(current.height * k))
         key = claude_ai.load_api_key()
+        asked_base = self.base
         result = {}
 
         def work():
@@ -706,6 +724,10 @@ class Editor(tk.Toplevel):
             self._ai_entry.configure(state="normal")
             if result.get("err"):
                 self.title(f"截圖編輯　✗ {result['err'][:80]}")
+                self.after(6000, lambda: self.title("截圖編輯") if self.winfo_exists() else None)
+                return
+            if self.base is not asked_base:  # 等的時候旋轉、裁切或復原過：AI 回的位置是照舊圖算的
+                self.title("截圖編輯　✗ 等 AI 的時候圖換過了，位置會跑掉，沒有套用；請再送一次")
                 self.after(6000, lambda: self.title("截圖編輯") if self.winfo_exists() else None)
                 return
             actions = result["ops"]
@@ -732,6 +754,7 @@ class Editor(tk.Toplevel):
         self.base, self.ops = new_base, new_ops
         if new_base.size != old_base.size:
             self._refit_canvas()
+            self._keep_in_work()
         self.selected_idx = None
         self.redraw()
         self._ai_entry.delete(0, "end")

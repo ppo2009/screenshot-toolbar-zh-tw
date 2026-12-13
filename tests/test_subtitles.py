@@ -100,6 +100,7 @@ def test_video_size_parsed_from_ffmpeg():
 
 def test_tool_prints_no_speech_without_making_files(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sub, "影片大小", lambda *a: (1280, 720))
+    monkeypatch.setattr(sub, "有聲音", lambda *a: True)
     monkeypatch.setattr(sub, "辨識", lambda *a: ([], "en"))
     video = tmp_path / "a.mp4"
     assert sub.主程式([str(video), "--ffmpeg", "f", "--模型", "m"]) == 0
@@ -109,6 +110,7 @@ def test_tool_prints_no_speech_without_making_files(tmp_path, monkeypatch, capsy
 
 def test_tool_keeps_original_video_and_reports_outputs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sub, "影片大小", lambda *a: (1280, 720))
+    monkeypatch.setattr(sub, "有聲音", lambda *a: True)
     monkeypatch.setattr(sub, "辨識", lambda *a: ([(0, 1, "你好")], "zh"))
     monkeypatch.setattr(sub, "燒字幕", lambda f, v, s, o: open(o, "wb").close())
     video = tmp_path / "錄影 1.mp4"

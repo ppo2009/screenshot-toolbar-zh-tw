@@ -392,10 +392,16 @@ def test_record_cost_appends_row(tmp_path):
     assert rows[0]["模式"] == "正式"
 
 
-def test_record_cost_no_ledger_is_silent(tmp_path):
-    missing = tmp_path / "沒有這個檔.csv"
-    claude_ai.record_cost("claude-sonnet-5-5", {"output_tokens": 10}, str(missing))
-    assert not missing.exists()
+def test_record_cost_creates_ledger_with_header(tmp_path):
+    """新電腦還沒有帳本：第一次用就建立（原本不存在就永遠不記，踩坑 92）"""
+    import csv
+    ledger = tmp_path / "新帳本.csv"
+    for _ in range(2):
+        claude_ai.record_cost("claude-sonnet-5-5", {"output_tokens": 1000}, str(ledger))
+    with open(ledger, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["花費美元"] for r in rows] == ["0.0100", "0.0100"] and rows[0]["日期"]
+    claude_ai.record_cost("claude-sonnet-5-5", {"output_tokens": 1}, str(tmp_path / "沒有這個資料夾" / "x.csv"))  # 寫不進去也不能出錯
 
 
 def test_fake_post_does_not_touch_real_ledger(counter):

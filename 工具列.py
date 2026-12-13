@@ -259,6 +259,11 @@ def load_text_tools():
     return module
 
 
+def recording_now(toolbar):
+    """在錄、或 ffmpeg 剛自己結束還沒收尾（最多半秒）：這時再開一支會蓋掉還沒存好的那支"""
+    return toolbar.region_rec.is_recording() or toolbar.__dict__.get("rec_since") is not None
+
+
 def quiet_beep(frequency, duration=0):
     """提示音失敗（沒有音效裝置）不能影響錄影流程；frequency 是 None 代表錯誤提示音"""
     try:
@@ -658,12 +663,13 @@ class Toolbar(tk.Tk):
 
     # 拖曳移動工具列
     def _drag_start(self, e):
+        self._dx = None  # 固定時按下不算開始拖；連按兩下解除固定後手一抖，不能拿上次的位置來搬
         if not self._pinned:
             self._auto_pos = None  # 人自己擺的位置，之後不幫他搬
             self._dx, self._dy = e.x_root - self.winfo_x(), e.y_root - self.winfo_y()
 
     def _drag_move(self, e):
-        if not self._pinned:
+        if not self._pinned and self.__dict__.get("_dx") is not None:
             sw = user32.GetSystemMetrics(0)
             sh = user32.GetSystemMetrics(1)
             w = self.winfo_width()
@@ -834,7 +840,7 @@ class Toolbar(tk.Tk):
         """⏺ 錄影：沒在錄就先框選範圍、只錄那一塊；正在錄就停止（董事長 2026-10-30）"""
         if self.rec_busy:
             return
-        if self.region_rec.is_recording():
+        if recording_now(self):
             self.toggle_record()
         else:
             self.capture(rec=True)
@@ -843,7 +849,7 @@ class Toolbar(tk.Tk):
         """Ctrl+Shift+R／選單：沒在錄就錄滑鼠所在的整個螢幕；正在錄（範圍或整個畫面）就停止"""
         if self.rec_busy:
             return
-        if self.region_rec.is_recording():
+        if recording_now(self):
             self.rec_busy = True
             self.rec_btn.configure(text="⏳ 存檔中…", fg=self.FG)
             threading.Thread(target=self._stop_region_worker, daemon=True).start()
@@ -975,13 +981,16 @@ class Toolbar(tk.Tk):
         self.reload_queue.put(found)
 
     def _restart_worker(self, names):
+        done = []
         for name in names:
             try:
                 restart_app(name)
+                done.append(name)
                 log(f"{name} 已重新啟動")
             except Exception as ex:
                 log(f"{name} 重新啟動失敗：{ex!r}")
-        self.reload_queue.put(("finish", names))
+        self.reload_queue.put(("failed" if len(done) < len(names) else "finish",
+                               [n for n in names if n not in done] or done))
 
     # 背景執行緒不能碰 tkinter，只把結果丟進佇列，由主執行緒輪詢處理
     def _reload_poll(self):
@@ -1007,7 +1016,10 @@ class Toolbar(tk.Tk):
             names = []
         self.reload_busy = False
         self.arrow.configure(text="▾")
-        self.flash("✓ " + "＋".join(names) if names else "✗ 沒有重開", self.btn)
+        if kind == "failed":
+            self.flash("✗ " + "＋".join(names) + " 沒重開成功", self.btn)
+        else:
+            self.flash("✓ " + "＋".join(names) if names else "✗ 沒有重開", self.btn)
 
     def open_folder(self):
         os.makedirs(SAVE_DIR, exist_ok=True)
@@ -1027,21 +1039,21 @@ class Toolbar(tk.Tk):
             try:
                 text = fetch_url_text(url)
                 if not text.strip():  # 不然 rewrite_text 會說「剪貼簿是空的」，跟網頁無關（踩坑 51）
-                    result["out"] = "（這個網頁抓不到文字：內容可能要開瀏覽器跑程式才看得到）"
+                    result.update(failed=True, out="（這個網頁抓不到文字：內容可能要開瀏覽器跑程式才看得到）")
                     return
                 result["out"] = claude_ai.rewrite_text(
                     "摘要", text, key,
                     modes=claude_ai.text_modes())
             except claude_ai.AIError as e:
-                result["out"] = f"（AI 摘要失敗：{e}）"
+                result.update(failed=True, out=f"（AI 摘要失敗：{e}）")
             except Exception as e:
-                result["out"] = f"（抓取失敗：{e}）"
+                result.update(failed=True, out=f"（抓取失敗：{e}）")
 
         def poll():
             if "out" not in result:
                 self.after(200, poll)
                 return
-            TextWindow(self, result["out"])
+            TextWindow(self, result["out"], failed=result.get("failed", False))
 
         threading.Thread(target=work, name="工作中：讀網頁", daemon=True).start()
         self.after(200, poll)
@@ -1142,8 +1154,11 @@ class Toolbar(tk.Tk):
     def _grab_full(self):
         try:
             img = grab_cursor_monitor()
-            if self._store_capture(img, True, self.btn):
-                winsound.MessageBeep(winsound.MB_OK)
+            if self._store_capture(img, self.save_file.get(), self.btn):
+                try:
+                    winsound.MessageBeep(winsound.MB_OK)
+                except RuntimeError:
+                    pass  # 沒有音效裝置：圖已經截好了，不能說成擷取失敗
         except Exception:
             self.flash("✗ 擷取失敗，請重試", self.btn)
         finally:
@@ -1168,7 +1183,7 @@ class Toolbar(tk.Tk):
         if img is not None and rec:
             self.busy = False  # 錄影期間工具列照樣能截圖
             # LINE 工具排的 ⏺ 在錄影中也按得到：再開一次會把正在錄的那支蓋掉、存不起來（踩坑 33）
-            if self.rec_busy or self.region_rec.is_recording():
+            if self.rec_busy or recording_now(self):
                 self.flash("⏺ 已經在錄，先按 ⏹ 停止", self.rec_btn)
                 return
             self._start_region_record(selector.region)
@@ -1238,9 +1253,9 @@ class Toolbar(tk.Tk):
                 result["png"] = image_to_ai_png(img)
                 result["text"] = claude_ai.describe_image(mode, result["png"], claude_ai.load_api_key())
             except claude_ai.AIError as ex:
-                result["text"] = f"（AI {mode}失敗：{ex}）"
+                result.update(failed=True, text=f"（AI {mode}失敗：{ex}）")
             except Exception:
-                result["text"] = "（AI 失敗：發生未預期的錯誤）"
+                result.update(failed=True, text="（AI 失敗：發生未預期的錯誤）")
 
         def poll():
             if "text" not in result:
@@ -1249,10 +1264,11 @@ class Toolbar(tk.Tk):
             btn.configure(**idle_look)
             self.busy = False
             self._last_ai_mode = mode
-            if mode == "白話解釋" and "png" in result:
+            failed = result.get("failed", False)
+            if mode == "白話解釋" and not failed:
                 ChatWindow(self, result["png"], result["text"])
             else:
-                TextWindow(self, result["text"])
+                TextWindow(self, result["text"], failed=failed)
 
         threading.Thread(target=work, daemon=True).start()
         self.after(200, poll)
@@ -1335,6 +1351,7 @@ def toolbar_window_alive(find=None) -> bool:
     user = ctypes.WinDLL("user32")
     user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     user.FindWindowW.restype = wintypes.HWND
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
     hwnd = find() if find else user.FindWindowW("TkTopLevel", "截圖")
     return bool(hwnd) and bool(user.IsWindowVisible(hwnd))
 

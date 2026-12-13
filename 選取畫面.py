@@ -5,7 +5,7 @@ import tkinter as tk
 from PIL import ImageEnhance, ImageGrab, ImageTk
 from 圖片標注 import render_ops
 from 框選幾何 import bar_position, hit_test, mark_box, resize_box
-from 螢幕視窗 import cursor_monitor_info, snap_windows, virtual_screen, window_at, windows_above_overlay
+from 螢幕視窗 import monitor_info_at, snap_windows, virtual_screen, window_at, windows_above_overlay
 
 
 # --- 框完先調整（仿 LINE，董事長 2026-11-04）：範圍的計算不碰畫面，方便測試 -------
@@ -122,7 +122,8 @@ class Selector(tk.Toplevel):
             self.crop_img = ImageTk.PhotoImage(self.full.crop((x0, y0, x1, y1)))
             self.crop_id = self.canvas.create_image(x0, y0, image=self.crop_img, anchor="nw")
         self.rect_id = self.canvas.create_rectangle(x0, y0, x1, y1, outline="#06C755", width=2)
-        ty = y0 - 14 if y0 > 24 else y1 + 14
+        # 上面放不下就放下面，上下都貼邊就放框裡面
+        ty = y0 - 14 if y0 > 24 else y1 + 14 if y1 + 24 < self.full.height else y0 + 14
         self.size_id = self.canvas.create_text(x0 + 4, ty, anchor="w", fill="white",
                                                font=("Segoe UI", 10), text=f"{x1 - x0} × {y1 - y0}")
 
@@ -195,7 +196,9 @@ class Selector(tk.Toplevel):
             label.bind("<Enter>", lambda e, w=label: w.configure(bg="#cfcfcf"))
             label.bind("<Leave>", lambda e, w=label: w.configure(bg="#e8e8e8"))
         self.bar.update_idletasks()
-        m = cursor_monitor_info().rcMonitor  # 虛擬桌面有空白區：工具排要留在框所在的螢幕裡
+        x0, y0, x1, y1 = self.sel_box
+        # 虛擬桌面有空白區：工具排要留在框所在的螢幕裡。看框的中心，不看滑鼠：拉控制點放開時滑鼠可能在隔壁螢幕
+        m = monitor_info_at(self.vx + (x0 + x1) // 2, self.vy + (y0 + y1) // 2).rcMonitor
         bounds = (m.left - self.vx, m.top - self.vy, m.right - self.vx, m.bottom - self.vy)
         x, y = bar_position(self.sel_box, self.bar.winfo_reqwidth(), self.bar.winfo_reqheight(), bounds)
         self.bar_id = self.canvas.create_window(x, y, window=self.bar, anchor="nw")

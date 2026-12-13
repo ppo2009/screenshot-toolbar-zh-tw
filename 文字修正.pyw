@@ -31,7 +31,7 @@ import keys_win  # noqa: E402  剪貼簿序號
 import 打字校對  # noqa: E402  分辨詞庫裡哪些詞看到就能改
 import 打字監看  # noqa: E402  打字時看前後文自動改錯字
 import 錯字學習  # noqa: E402  自動記錄打錯的字，通過把關就補進詞庫
-from 螢幕視窗 import dark_title_bar_soon  # noqa: E402  深色標題列
+from 螢幕視窗 import after_if_alive, dark_title_bar_soon, dont_steal_focus  # noqa: E402
 
 DICT_FILE = os.path.join(HERE, "修正詞庫.json")
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
@@ -67,6 +67,11 @@ def save_dict(rules: dict, original: dict | None = None):
     """存詞庫；成功回傳實際存進去的詞（dict，可能是空的），失敗回傳 None。
     給 original（開視窗那一刻的詞庫）時只套用「這次改過的地方」：視窗開著的期間錯字學習可能在背景補了新詞，
     原本拿開視窗時抄下的舊內容整份蓋回去，那些新詞就不見了（2026-11-11 審查找到，踩坑 43）"""
+    with 錯字學習.DICT_LOCK:  # 讀舊的到寫回去之間，錯字學習不能插進來加詞
+        return _save_dict_locked(rules, original)
+
+
+def _save_dict_locked(rules, original):
     try:
         existing = {}
         try:
@@ -181,6 +186,12 @@ class ClipboardWatcher:
 
     def stop(self):
         self._stop.set()
+
+    def resume(self):
+        """原地潤稿做完：現在剪貼簿的內容不要再被自動修正改"""
+        self._seq = self._get_seq()  # 先記序號再讀內容：中間有人複製新的，下一輪還看得到
+        self._last = self._read_clipboard()
+        self.paused = False
 
     def _changed(self) -> bool:
         """先看序號：不必每 0.4 秒打開剪貼簿，否則會害別的程式複製失敗（同一時間只能一個程式開）"""
@@ -327,9 +338,9 @@ class ResultWindow(tk.Toplevel):
         dark_title_bar_soon(self)  # 跟系統深色模式、深色畫面一致（2026-12-02）
 
     def _copy(self):
-        copy_final_text(self.text, self._watcher)
-        self.copy_btn.configure(text="✓ 已複製")
-        self.after(1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
+        ok = copy_final_text(self.text, self._watcher)
+        self.copy_btn.configure(text="✓ 已複製" if ok else "✗ 剪貼簿忙碌，再按一次")
+        after_if_alive(self.copy_btn, 1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
 
 
 # --- Toast 通知（右下角小提示）--------------------------------------------
@@ -337,6 +348,7 @@ class ResultWindow(tk.Toplevel):
 class Toast(tk.Toplevel):
     def __init__(self, master, text: str, duration_ms=2500):
         super().__init__(master)
+        self.withdraw()
         self.overrideredirect(True)
         self.attributes("-topmost", True)
         self.configure(bg="#1f5f3a")
@@ -349,6 +361,8 @@ class Toast(tk.Toplevel):
         sw, sh = screen_size()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         self.geometry(f"+{sw - w - 20}+{sh - h - 160}")
+        dont_steal_focus(self)
+        self.deiconify()
         self.after(duration_ms, self.destroy)
 
 
@@ -423,7 +437,7 @@ class TextPanel(tk.Frame):
         return self._rules
 
     def _learner_chat(self):
-        return self._typing.model.chat if self._typing.model.available() else None
+        return self._typing.model.chat_when_ready if self._typing.model.available() else None
 
     def _toggle_typing(self):
         if self._typing_on.get():
@@ -510,9 +524,8 @@ class TextPanel(tk.Frame):
             except Exception:
                 status, msg = "error", "發生未預期的錯誤"
             finally:
-                self._watcher._last = clipboard_win.get_text()  # 現在剪貼簿的內容不要再被自動修正改
-                self._watcher.paused = False
                 self._typing.paused = False
+                self._watcher.resume()
             self._ui_q.put(lambda: self._polish_done(status, msg))
 
         threading.Thread(target=work, name="工作中：潤稿", daemon=True).start()
@@ -533,7 +546,7 @@ class TextPanel(tk.Frame):
         for hid, (vk, _) in INPLACE_HOTKEYS.items():
             user32.RegisterHotKey(None, hid, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, vk)
         msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:  # 0＝結束、-1＝出錯
             if msg.message == 0x0312 and msg.wParam in INPLACE_HOTKEYS:
                 mode = INPLACE_HOTKEYS[msg.wParam][1]
                 self._ui_q.put(lambda m=mode: self.polish_in_place(m))

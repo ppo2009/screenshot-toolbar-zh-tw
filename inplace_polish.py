@@ -79,24 +79,34 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
         # 終端機沒反白時 Ctrl+C 是「中斷」不是複製：PowerShell 會放棄打到一半的整行、正在跑的程式會被中斷
         # （本機 PSReadLine 的 Ctrl+C＝CopyOrCancelLine，踩坑 45）。一個鍵都不送
         return "error", "命令列視窗不能原地處理（Ctrl+C 會中斷指令）；請反白複製後用工具列的 AI"
+    original = deps.get_text()  # 中途失敗要還給使用者；成功的話結果留在剪貼簿（貼上還沒落地就換掉會貼錯）
+
+    def give_up(message):
+        if original is not None and deps.get_text() != original:
+            deps.set_text(original)
+        return "error", message
+
     before = deps.seq()
     deps.send("C")
     first_timed_out = not _copy_and_wait(deps, before)
     if first_timed_out:  # 沒有選取任何字：抓整個輸入框（也可能是程式太慢，第一次的複製還在路上）
+        # 等複製的這段時間可能切走、又按了別的鍵：全選會選到別的視窗（踩坑 90）
+        if not deps.wait_release() or deps.foreground() != window:
+            return give_up("視窗或按鍵動過了，沒有處理；請再按一次")
         before = deps.seq()
         deps.send("A")
         deps.sleep(0.05)
         deps.send("C")
         last_copy = time.time()
         if not _copy_and_wait(deps, before):
-            return "error", "抓不到輸入框的字（這個視窗不能複製）"
+            return give_up("抓不到輸入框的字（這個視窗不能複製）")
     text = deps.get_text() or ""
     if not text.strip():
-        return "error", "輸入框是空的"
+        return give_up("輸入框是空的")
     try:
         result = rewrite(mode, text)
     except Exception as e:  # AIError 的訊息已是中文、不含金鑰
-        return "error", f"{mode}失敗：{e}"
+        return give_up(f"{mode}失敗：{e}")
     if first_timed_out:
         # 第一次複製逾時，可能還有排隊沒回來的 Ctrl+C：等到離最後一次複製滿 LATE_COPY_WAIT 讓它們先落地，
         # 不然會被誤認成下面「再確認」那次的回應，誤判反白還在而貼上（Argon 審查 2026-11-11）。
@@ -105,10 +115,12 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
         if left > 0:
             deps.sleep(left)
     # 到這裡，前面送出的複製都已落地（或永遠不會來），之後只剩「再確認」那一次可能晚到
-    if deps.foreground() != window:
+    released = deps.wait_release()  # 正按著 Shift、Ctrl 就送 Ctrl+C，會變成別的快捷鍵
+    if not released or deps.foreground() != window:
         if not deps.set_text(result):
             return "error", "結果放不進剪貼簿，請再按一次"
-        return "clipboard", f"已{mode}，但你換了視窗，沒有自動貼上；回到原視窗按 Ctrl+V"
+        why = "你換了視窗" if released else "你正按著按鍵"
+        return "clipboard", f"已{mode}，但{why}，沒有自動貼上；回到原視窗按 Ctrl+V"
     # 等 AI 的幾秒內人可能又打字或點別處，反白就沒了，這時貼上會多出一段重複的字。再複製一次，內容沒變才貼
     before = deps.seq()
     deps.send("C")
@@ -122,5 +134,7 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
         return "clipboard", f"已{mode}，但輸入框的內容動過了，沒有自動貼上；確認後按 Ctrl+V"
     if deps.get_text() != result and not deps.set_text(result):  # 貼上前最後確認一次沒被晚到的複製換掉
         return "error", "結果放不進剪貼簿，請再按一次"
+    if not deps.wait_release() or deps.foreground() != window:  # 貼上前最後看一次：貼錯視窗沒辦法收回
+        return "clipboard", f"已{mode}，但視窗或按鍵動過了，沒有自動貼上；回到原視窗按 Ctrl+V"
     deps.send("V")
     return "replaced", f"✓ 已{mode}，確認後按 Enter 送出"

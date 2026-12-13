@@ -129,7 +129,7 @@ def test_busy_clipboard_does_not_report_copied(tmp_path, monkeypatch, save_file,
     assert toolbar.busy is False
     assert "已複製" not in toolbar.flash.call_args.args[0]
     assert "複製失敗" in toolbar.flash.call_args.args[0]
-    assert len(list(tmp_path.glob("*.png"))) == int(save_file or full_screen)
+    assert len(list(tmp_path.glob("*.png"))) == int(save_file)
 
 
 @pytest.mark.parametrize("failure", ["allocate", "lock", "open", "empty", "transfer", None])

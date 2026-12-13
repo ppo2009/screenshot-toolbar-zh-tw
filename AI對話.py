@@ -6,6 +6,7 @@ import io
 import re
 import threading
 import tkinter as tk
+import urllib.parse
 import urllib.request
 
 import claude_ai  # AI 看圖（和文字修正共用）
@@ -47,6 +48,7 @@ class ChatWindow(tk.Toplevel):
         # 每切一次模式就換一個編號；AI 回來時編號不是最新的就丟掉。分析要好幾秒，期間還能再切模式，
         # 晚回來的舊模式結果會蓋掉新的、追問回答也會接進新模式的對話（踩坑 50）
         self._gen = 0
+        self._busy = False  # 正在等 AI；「傳送」是標籤不是按鈕，擋不了連點
 
         self._build_mode_bar()
         self._build_chat_area()
@@ -143,6 +145,7 @@ class ChatWindow(tk.Toplevel):
         等的途中切了模式（_gen 變了）或視窗關了，就把結果丟掉（踩坑 50）"""
         result = {}
         gen = self._gen
+        self._busy = True
 
         def work():
             try:
@@ -157,8 +160,9 @@ class ChatWindow(tk.Toplevel):
                 return
             if not self.winfo_exists() or gen != self._gen:
                 return
+            self._busy = False
+            self._entry.configure(state="normal")  # 先打開，失敗時才放得回使用者打的字
             on_reply(result["out"], result.get("err", False))
-            self._entry.configure(state="normal")
             self._entry.focus_set()
 
         threading.Thread(target=work, daemon=True).start()
@@ -171,20 +175,24 @@ class ChatWindow(tk.Toplevel):
 
     def _send(self):
         """送出追問"""
+        if self._busy:
+            return
         text = self._entry.get("1.0", "end").strip()
         if not text:
             return
         self._entry.delete("1.0", "end")
         self._entry.configure(state="disabled")
         self._insert_msg("你", text)
-        self._messages.append({"role": "user", "content": text})
+        messages = self._messages + [{"role": "user", "content": text}]
 
         def show(reply, failed):
             self._insert_msg("AI", reply)
-            if not failed:  # 錯誤訊息不算 AI 的回答，不放進對話紀錄
-                self._messages.append({"role": "assistant", "content": reply})
+            if failed:  # 沒問成的問題和錯誤訊息都不放進對話紀錄；打的字放回輸入框，再按一次就好
+                self._entry.insert("1.0", text)
+            else:
+                self._messages = messages + [{"role": "assistant", "content": reply}]
 
-        self._ask_in_background(lambda: claude_ai.chat(self._messages, self._key, system=self._system), show)
+        self._ask_in_background(lambda: claude_ai.chat(messages, self._key, system=self._system), show)
 
     def _switch_mode(self, new_mode):
         """切換 AI 模式：重新分析同一張截圖，清空對話重來"""
@@ -197,8 +205,11 @@ class ChatWindow(tk.Toplevel):
         self._insert_msg("AI", f"⏳ 正在用「{new_mode}」分析…")
         self._gen += 1
 
-        def show(reply, _failed):
+        def show(reply, failed):
             self._messages = self._first_turn(reply)
+            if failed:
+                del self._messages[1:]  # 錯誤訊息不是 AI 的回答，只留截圖；還是可以直接追問
+                self._mode = None  # 再選同一個模式就重試
             self._clear_chat()
             self._insert_msg("AI", reply)
 
@@ -219,9 +230,20 @@ def image_to_ai_png(img):
     return buf.getvalue()
 
 
+def ascii_url(url):
+    """網址裡的中文換成網路上能用的寫法（網域用 IDNA、路徑和參數用 %xx）；已經編碼過的 %xx 不動"""
+    parts = urllib.parse.urlsplit(url.strip())
+    netloc, host = parts.netloc, parts.hostname or ""
+    if not host.isascii():
+        netloc = host.encode("idna").decode("ascii") + (f":{parts.port}" if parts.port else "")
+    safe = "%/:;@!$&'()*+,=~?[]"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, urllib.parse.quote(parts.path, safe=safe),
+                                    urllib.parse.quote(parts.query, safe=safe), ""))
+
+
 def fetch_url_text(url, timeout=15):
     """抓網頁、拿掉 script/style 和 HTML 標籤，回傳截到 AI_MAX_CHARS 的純文字"""
-    req = urllib.request.Request(url.strip(), headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(ascii_url(url), headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         charset = r.headers.get_content_charset()
         raw = r.read(2 * 1024 * 1024)

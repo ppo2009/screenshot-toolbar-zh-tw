@@ -142,6 +142,9 @@ def _user_text(raw: bytes, today):
     return text
 
 
+DICT_LOCK = threading.Lock()  # 修正詞庫「讀→改→寫」要一次做完：詞庫管理和錯字學習同時存，後寫的會蓋掉先寫的
+
+
 class TypoLearner:
     def __init__(self, get_chat, notify=lambda text: None, dict_file=DICT_FILE, state_file=STATE_FILE,
                  backup_dir=BACKUP_DIR, words_loader=load_words):
@@ -169,17 +172,24 @@ class TypoLearner:
             pass
 
     def _load_dict(self):
-        with open(self.dict_file, encoding="utf-8-sig") as f:
-            return json.load(f)
+        try:
+            with open(self.dict_file, encoding="utf-8-sig") as f:
+                return json.load(f)
+        except FileNotFoundError:  # 還沒有詞庫：從空的開始。讀得到但壞掉的照樣丟錯，不能拿空的蓋掉
+            return {}
 
     def add_rules(self, new_rules: dict) -> int:
         """寫進修正詞庫：一天備份一次；寫入失敗不動原檔"""
         if not new_rules:
             return 0
+        with DICT_LOCK:
+            return self._add_rules_locked(new_rules)
+
+    def _add_rules_locked(self, new_rules):
         data = self._load_dict()
         os.makedirs(self.backup_dir, exist_ok=True)
         backup = os.path.join(self.backup_dir, f"修正詞庫_自動學習前_{time.strftime('%Y%m%d')}.json")
-        if not os.path.exists(backup):
+        if os.path.exists(self.dict_file) and not os.path.exists(backup):
             shutil.copyfile(self.dict_file, backup)
         data.update(new_rules)
         # 暫存檔名跟詞庫管理視窗錯開（同一支程式、不同執行緒），兩邊剛好同時存才不會寫壞同一個暫存檔（踩坑 43）
@@ -222,15 +232,26 @@ class TypoLearner:
             found, self.pending = list(self.pending), []
         fixes = {w: r for w, r in found if safe_rule(w, r, words, rules, blocked) and fix_forms_word(w, r, words)}
         state.pop("candidates", None)  # 舊版沒有詞表時會把改過的字原樣存起來，可能是密碼；沒人讀它，拿掉（踩坑 89）
-        for text in typed_today(state):
-            if chat is None:
-                break
+        # 沒有模型就先不讀；讀到一半模型掛了，進度退回去。不然那些句子會被記成看過、再也不會看（踩坑 92）
+        offsets = dict(state.get("offsets", {}))
+        down = []
+
+        def ask(messages, max_tokens):
             try:
-                for wrong, right in self._suspects(text, chat, words, rules):
+                return chat(messages, max_tokens)
+            except OSError:
+                down.append(1)  # correct_sentence 會自己吞掉連線錯誤，只能在這裡記
+                raise
+        for text in typed_today(state) if chat is not None else ():
+            try:
+                for wrong, right in self._suspects(text, ask, words, rules):
                     if wrong not in blocked:
                         fixes[wrong] = right
             except (OSError, ValueError, KeyError, IndexError):
-                pass  # 模型暫時不能用：這句略過，不影響其他
+                pass  # 回傳格式不對：這句略過，不影響其他
+            if down:
+                state["offsets"] = offsets
+                break
         added = self.add_rules(fixes)
         self._save_state(state)
         if added:

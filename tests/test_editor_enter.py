@@ -267,7 +267,7 @@ def quick_ai(monkeypatch):
     monkeypatch.setattr(mod.claude_ai, "load_api_key", lambda: "k")
     monkeypatch.setattr(mod.threading, "Thread", _SyncThread)
     texts, chats = [], []
-    monkeypatch.setattr(mod, "TextWindow", lambda master, text: texts.append(text))
+    monkeypatch.setattr(mod, "TextWindow", lambda master, text, failed=False: texts.append(text))
     monkeypatch.setattr(mod, "ChatWindow", lambda master, png, text: chats.append((png, text)))
 
     def run(mode, btn, quick_btn):

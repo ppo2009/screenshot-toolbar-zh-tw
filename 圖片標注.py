@@ -82,6 +82,20 @@ MOSAIC_BLOCK = 12
 MOSAIC_BRUSH = 6  # 馬賽克筆的粗細＝線寬 × 這個倍數（細 18、中 36、粗 72 像素），才蓋得住一行字
 
 
+def stroke_width(op):
+    """筆畫實際畫出來多粗；選取、外框都要用這個算，不是用原本的線寬"""
+    return op["width"] * {"marker": 3, "mosaic_pen": MOSAIC_BRUSH}.get(op["kind"], 1)
+
+
+def move_side(a, b, delta, low):
+    """a、b 是一條線兩端在某個方向的座標，把比較小（low）或比較大的那一端移動 delta，最多拉到對面旁邊，不會翻過去"""
+    gap = 1 if a != b else 0
+    first = (a <= b) == low
+    end, other = (a, b) if first else (b, a)
+    end = min(end + delta, other - gap) if low else max(end + delta, other + gap)
+    return (end, other) if first else (other, end)
+
+
 def paint_mosaic(img, points, width):
     """馬賽克筆：像畫筆一樣塗過哪裡，哪裡就變馬賽克（董事長 2026-11-04）"""
     brush = width * MOSAIC_BRUSH
@@ -124,7 +138,12 @@ def render_ops(base, ops):
         elif kind == "marker":  # 螢光筆：半透明的粗線
             layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
             rgb = tuple(int(op["color"][i:i + 2], 16) for i in (1, 3, 5))
-            ImageDraw.Draw(layer).line(op["points"], fill=rgb + (110,), width=op["width"] * 3, joint="curve")
+            d, pts = ImageDraw.Draw(layer), op["points"]
+            if len(set(pts)) == 1:  # 只點一下：畫線畫不出東西，改畫一個圓點
+                (x, y), r = pts[0], stroke_width(op) / 2
+                d.ellipse((x - r, y - r, x + r, y + r), fill=rgb + (110,))
+            else:
+                d.line(pts, fill=rgb + (110,), width=stroke_width(op), joint="curve")
             img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
         elif kind == "step":
             _draw_step(ImageDraw.Draw(img), op)

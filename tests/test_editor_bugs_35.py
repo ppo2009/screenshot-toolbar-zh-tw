@@ -65,10 +65,10 @@ def test_multiline_text_bbox_covers_all_lines():
 @pytest.mark.parametrize("ok,want", [(True, "✓ 已複製"), (False, "✗ 剪貼簿忙碌，再按一次")])
 def test_text_window_copy_reports_clipboard_result(monkeypatch, ok, want):
     monkeypatch.setattr(mod.clipboard_win, "set_text", lambda t: ok)
+    monkeypatch.setattr(mod.文字辨識, "after_if_alive", lambda *a: None)
     shown = {}
     win = SimpleNamespace(box=SimpleNamespace(get=lambda a, b: "內容"),
-                          copy_btn=SimpleNamespace(configure=lambda **k: shown.update(k)),
-                          after=lambda ms, f: None)
+                          copy_btn=SimpleNamespace(configure=lambda **k: shown.update(k)))
     mod.TextWindow.copy_all(win)
     assert shown["text"] == want
 

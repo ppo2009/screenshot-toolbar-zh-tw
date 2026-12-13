@@ -23,6 +23,7 @@ class MONITORINFO(ctypes.Structure):
 user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 user32.MonitorFromPoint.restype = wintypes.HANDLE
 user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]  # 沒寫的話把手會被當成 32 位元整數
 
 
 def cursor_monitor_info():
@@ -32,6 +33,27 @@ def cursor_monitor_info():
     info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
     user32.GetMonitorInfoW(user32.MonitorFromPoint(pt, 2), ctypes.byref(info))
     return info
+
+
+def monitor_info_at(x, y):
+    """(x, y)（虛擬桌面實體像素）所在螢幕的 MONITORINFO；點在空白區就用最近的螢幕"""
+    info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2), ctypes.byref(info))
+    return info
+
+
+def dont_steal_focus(window):
+    """提示小視窗不拿走焦點、不出現在工作列和 Alt+Tab：董事長在別的程式打字時，跳提示不能打斷他。
+    要在視窗還藏著（withdraw）的時候呼叫"""
+    window.update_idletasks()
+    hwnd = wintypes.HWND(int(window.wm_frame(), 16))
+    style = user32.GetWindowLongW(hwnd, -20)  # GWL_EXSTYLE
+    user32.SetWindowLongW(hwnd, -20, style | 0x08000000 | 0x80)  # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+
+
+def after_if_alive(widget, ms, fn):
+    """過一會兒再改 widget；那時視窗已經關掉就不做，不會丟出 TclError。掛在主視窗上，視窗關掉也不會留下無效的呼叫"""
+    widget._root().after(ms, lambda: fn() if widget.winfo_exists() else None)
 
 
 def monitor_dpi_at_cursor():

@@ -16,7 +16,7 @@ from ctypes import wintypes
 
 GATE_WAIT = 2.0
 WH_KEYBOARD_LL = 13
-WM_KEYDOWN, WM_KEYUP, WM_QUIT = 0x0100, 0x0101, 0x0012
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYUP, WM_QUIT = 0x0100, 0x0101, 0x0105, 0x0012
 VK_RETURN = 0x0D
 LLKHF_INJECTED = 0x10
 # Shift／Ctrl／Alt／Win 和切換輸入法的鍵：單獨按不算「接著打字」，不提早放行
@@ -91,8 +91,10 @@ class SendGate:
 class KeyboardHook:
     """低階鍵盤攔截，自己一條執行緒；平常只比對 Enter，Enter 留住時才看其他鍵"""
 
-    def __init__(self, gate, modifier_down, on_error=lambda text: None, replay=None):
-        """replay(vk, scan, flags)：把吃掉的那個鍵原樣補送；沒給就不吃其他鍵（舊行為）"""
+    def __init__(self, gate, modifier_down, on_error=lambda text: None, replay=None, shift_only=lambda: False):
+        """replay(vk, scan, flags)：把吃掉的那個鍵原樣補送；沒給就不吃其他鍵（舊行為）。
+        shift_only()：現在只按著 Shift（打大寫、標點），不算快捷鍵"""
+        self._shift_only = shift_only
         self.gate, self._modifier_down, self._on_error, self._replay = gate, modifier_down, on_error, replay
         self._thread = None
         self._thread_id = None
@@ -104,11 +106,15 @@ class KeyboardHook:
             return False
         if vk != VK_RETURN:
             return self._other_key(message, vk, flags, scan)
-        if message == WM_KEYUP and self._swallow_up:
+        if message in (WM_KEYUP, WM_SYSKEYUP) and self._swallow_up:  # 按著 Alt 時放開 Enter 是 SYSKEYUP
             self._swallow_up = False
             return True
-        if message != WM_KEYDOWN or self._modifier_down():  # Shift+Enter 是換行，不是送出
+        if message != WM_KEYDOWN:
             return False
+        if self._modifier_down():  # Shift+Enter 是換行，不是送出；前一下 Enter 還留著就先送它，順序才對
+            if self._swallow_up and self.gate.holding:
+                return True  # 同一下 Enter 按住不放的連發，不是新的 Shift+Enter
+            return self._other_key(message, vk, flags, scan)
         again = not self._swallow_up  # 上一下已經放開了＝新的一下；沒放開＝按住連發
         if self.gate.on_enter(again=again):
             self._swallow_up = True
@@ -117,9 +123,10 @@ class KeyboardHook:
 
     def _other_key(self, message, vk, flags, scan) -> bool:
         """Enter 留住時又按了一般的鍵＝接著打字：先送 Enter 再補送這個鍵，順序才對。
-        有按 Ctrl／Alt／Win 時不動（送出的 Enter 會變成 Ctrl+Enter），照舊放行"""
+        有按 Ctrl／Alt／Win 時不動（送出的 Enter 會變成 Ctrl+Enter），照舊放行；只按 Shift 是在打大寫、標點，
+        一樣要排在 Enter 後面（送 Enter 的那一下會先放開 Shift，見 keys_win.send_enter）"""
         if (message != WM_KEYDOWN or not self.gate.holding or self._replay is None
-                or vk in MODIFIER_VKS or self._modifier_down()):
+                or vk in MODIFIER_VKS or (self._modifier_down() and not self._shift_only())):
             return False
         self.gate.release_all()
         self._replay(vk, scan, flags)

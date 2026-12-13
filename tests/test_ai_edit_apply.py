@@ -166,6 +166,7 @@ def _fake_editor(base, ops, stack):
     ed = SimpleNamespace(base=base, ops=ops, _undo_stack=stack, selected_idx=None, refits=0)
     ed.redraw = lambda: None
     ed._refit_canvas = lambda: setattr(ed, "refits", ed.refits + 1)
+    ed._keep_in_work = lambda: None
     ed._snapshot = lambda: mod.Editor._snapshot(ed)
     ed._remember = lambda snapshot=None: mod.Editor._remember(ed, snapshot)
     return ed

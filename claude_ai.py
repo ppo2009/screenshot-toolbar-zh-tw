@@ -10,8 +10,10 @@ import datetime as dt
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 
 import 本機設定
 
@@ -102,20 +104,27 @@ def text_modes(path: str = TEMPLATE_FILE) -> dict:
     return modes
 
 
+_USAGE_LOCK = threading.Lock()
+
+
 def check_and_count(path: str = USAGE_FILE, limit: int = DAILY_LIMIT, today: str | None = None) -> int:
     """今天還沒用滿就加一次並回傳今天第幾次；用滿丟 AIError"""
     today = today or dt.date.today().isoformat()
-    try:
-        with open(path, encoding="utf-8") as f:
-            usage = json.load(f)
-    except (OSError, ValueError):
-        usage = {}
-    n = int(usage.get(today, 0))
-    if n >= limit:
-        raise AIError(f"今天已經用了 {limit} 次（每日上限），明天再用")
-    usage = {today: n + 1}  # 只留今天，檔案不會越長越大
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(usage, f)
+    with _USAGE_LOCK:  # 潤稿和看圖可能同時按：讀完到寫回去之間不能插進另一次，不然會少算
+        try:
+            with open(path, encoding="utf-8") as f:
+                n = int(json.load(f).get(today, 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            n = 0  # 檔案不在、壞掉或格式不對：從 0 算
+        if n >= limit:
+            raise AIError(f"今天已經用了 {limit} 次（每日上限），明天再用")
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({today: n + 1}, f)  # 只留今天，檔案不會越長越大
+            os.replace(tmp, path)
+        except OSError:
+            raise AIError("AI 用量檔寫不進去，先不送出（不然每日上限會失效）") from None
     return n + 1
 
 
@@ -140,14 +149,13 @@ def cost_usd(model: str, usage: dict) -> float:
 
 
 def record_cost(model: str, usage: dict, path: str = LEDGER_FILE) -> None:
-    """記一列進花費帳本；帳本不存在或寫不進去就算了，不能讓按鈕因此失敗"""
-    if not os.path.exists(path):
-        return
+    """記一列進花費帳本，第一次用就建立；寫不進去就算了，不能讓按鈕因此失敗"""
     try:
+        new = not os.path.exists(path)
         line = (f"{dt.datetime.now().isoformat(timespec='seconds')},截圖工具,"
                 f"{cost_usd(model, usage):.4f},完成,正式\r\n")
-        with open(path, "a", encoding="utf-8", newline="") as f:
-            f.write(line)
+        with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            f.write(("日期,任務,花費美元,狀態,模式\r\n" if new else "") + line)
     except Exception:  # 原本只攔 OSError：算錢出錯（例如用量欄位是 null）會讓已付費的 AI 結果變成失敗（踩坑 48）
         pass
 
@@ -159,7 +167,7 @@ def _send(body: dict, key: str | None, post, counter) -> tuple[str, bool]:
     """送出請求、把錯誤換成看得懂的話，回傳 (文字, 是否被截斷)。
     _call 和 chat 共用：以前兩邊各複製一份，只有一邊加了截斷檢查（踩坑 61）"""
     if not key:
-        raise AIError("找不到 API 金鑰（bridge\\.env）")
+        raise AIError(f"找不到 API 金鑰：請在 {ENV_FILE} 加一行 ANTHROPIC_API_KEY=")
     counter()
     try:
         resp = post(body, key)
@@ -174,6 +182,10 @@ def _send(body: dict, key: str | None, post, counter) -> tuple[str, bool]:
         raise AIError(_KEY_RE.sub("***", msg)) from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise AIError("連不上網路或 API 沒回應") from None
+    except (HTTPException, ValueError):  # 回到一半斷線、回的不是 JSON（例如中間的代理回了網頁）
+        raise AIError("AI 服務的回應不完整，請再試一次") from None
+    if not isinstance(resp, dict):
+        raise AIError("AI 服務的回應不完整，請再試一次")
     out = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
     return out, resp.get("stop_reason") == "max_tokens"
 

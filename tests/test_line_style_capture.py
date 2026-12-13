@@ -175,7 +175,7 @@ def test_no_change_does_not_move_toolbar(status_toolbar):
 
 def test_real_widgets_build_and_click(monkeypatch):
     """真的建出框線和工具排（視窗不顯示），按完成要走 finish"""
-    monkeypatch.setattr(mod.選取畫面, "cursor_monitor_info", lambda: SimpleNamespace(  # 工具排位置在 選取畫面.py 算
+    monkeypatch.setattr(mod.選取畫面, "monitor_info_at", lambda x, y: SimpleNamespace(  # 工具排位置在 選取畫面.py 算
         rcMonitor=SimpleNamespace(left=0, top=0, right=1000, bottom=800)))
     root = tk.Tk()
     root.withdraw()

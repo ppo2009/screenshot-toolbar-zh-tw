@@ -34,6 +34,7 @@ class PinWindow(tk.Toplevel):
         self.photo = None
         self._copy, self._save_dir = copy, save_dir
         self._drag_from = None
+        self.protocol("WM_DELETE_WINDOW", self.close)  # Alt+F4 也要走 close()，圖才會馬上放掉
 
         self.overrideredirect(True)
         self.attributes("-topmost", True)
@@ -91,7 +92,10 @@ class PinWindow(tk.Toplevel):
 
     def save_as(self):
         folder = self._save_dir or os.path.join(os.path.expanduser("~"), "Pictures", "截圖")
-        os.makedirs(folder, exist_ok=True)
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as ex:  # 預設資料夾建不起來，還是可以自己選別的地方
+            log(f"截圖資料夾建不起來：{ex!r}")
         path = filedialog.asksaveasfilename(parent=self, initialdir=folder, defaultextension=".png",
                                             initialfile=datetime.now().strftime("釘圖_%Y%m%d_%H%M%S.png"),
                                             filetypes=[("PNG 圖片", "*.png"), ("JPG 圖片", "*.jpg")])

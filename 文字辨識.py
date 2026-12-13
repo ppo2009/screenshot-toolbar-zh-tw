@@ -9,7 +9,7 @@ import tkinter as tk
 
 import clipboard_win  # 剪貼簿文字（不用 Tk 剪貼簿：在這台電腦會當掉）
 from PIL import Image, ImageEnhance, ImageOps, ImageStat
-from 螢幕視窗 import dark_title_bar_soon
+from 螢幕視窗 import after_if_alive, dark_title_bar_soon
 
 # 只放英文，Windows PowerShell 5.1 讀沒有 BOM 的檔案才不會出錯
 OCR_PS = r"""
@@ -80,7 +80,8 @@ def ocr_image(img):
 class TextWindow(tk.Toplevel):
     """顯示辨識出的文字，可以選取、修改、整段複製"""
 
-    def __init__(self, master, text, copied=None):
+    def __init__(self, master, text, copied=None, failed=False):
+        """failed＝text 是錯誤訊息，不自動複製。由呼叫的人明說，不看開頭猜（「（一）」開頭的是公文條列，踩坑 93）"""
         super().__init__(master)
         self.title("文字擷取")
         self.configure(bg="#2b2b2b")
@@ -100,17 +101,17 @@ class TextWindow(tk.Toplevel):
         self.lift()
         self.focus_force()
         if copied is None:
-            if text and not text.startswith("（"):
+            if text and not failed:
                 self.copy_all()  # 跟 LINE 一樣，辨識完就先複製好；錯誤訊息不放進剪貼簿
         elif copied:  # 呼叫的人已經複製過（「（一）」開頭的正常內容才不會被當成錯誤訊息）
             self.copy_btn.configure(text="✓ 已複製")
-            self.after(1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
+            after_if_alive(self.copy_btn, 1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
 
     def copy_all(self):
         # 不用 Tk 剪貼簿：在這台電腦會當掉；剪貼簿被別的程式佔住時要照實說，不能顯示已複製
         ok = clipboard_win.set_text(self.box.get("1.0", "end-1c"))
         self.copy_btn.configure(text="✓ 已複製" if ok else "✗ 剪貼簿忙碌，再按一次")
-        self.after(1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
+        after_if_alive(self.copy_btn, 1500, lambda: self.copy_btn.configure(text="📋 複製全部"))
 
 
 OCR_FAIL_PREFIX = "（文字辨識失敗："  # 截字靠這個開頭分辨錯誤訊息；不能只看「（」，公文條列常以（一）開頭

@@ -12,6 +12,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 
 import 本機設定
 
@@ -62,14 +63,17 @@ def _http(method: str, url: str, key: str, body=None) -> dict:
         return json.load(r)
 
 
+NOT_FOR_VIDEO = ("lite", "image", "tts", "audio", "live")  # 名稱有 flash，但不是用來看影片寫筆記的
+
+
 def pick_model(key: str, http=_http) -> str:
-    """挑一個能用的 Flash 模型（快、免費額度多）；版本新的優先"""
+    """挑一個能用的 Flash 模型（快、免費額度多）；正式版優先，再比版本新舊。只有試用版能用時才用試用版"""
     models = http("GET", f"{API}/models?pageSize=200", key).get("models", [])
     flash = [m["name"] for m in models if "generateContent" in m.get("supportedGenerationMethods", [])
-             and "flash" in m["name"] and "lite" not in m["name"] and "image" not in m["name"] and "tts" not in m["name"]]
+             and "flash" in m["name"] and not any(w in m["name"] for w in NOT_FOR_VIDEO)]
     if not flash:
         raise YTError("這把 Google 金鑰找不到可以看影片的模型")
-    return sorted(flash, key=lambda n: [int(x) if x.isdigit() else 0 for x in re.findall(r"\d+", n)], reverse=True)[0]
+    return max(flash, key=lambda n: (not any(w in n for w in ("preview", "exp")), [int(x) for x in re.findall(r"\d+", n)]))
 
 
 def _friendly(e: urllib.error.HTTPError) -> str:
@@ -89,7 +93,7 @@ def _friendly(e: urllib.error.HTTPError) -> str:
 def digest(url: str, key, http=_http) -> tuple[str, str]:
     """回傳（筆記文字, 用的模型）；失敗丟 YTError"""
     if not key:
-        raise YTError("還沒有 Google 金鑰：請在 bridge\\.env 加一行 GEMINI_API_KEY=")
+        raise YTError(f"還沒有 Google 金鑰：請在 {ENV_FILE} 加一行 GEMINI_API_KEY=")
     try:
         model = pick_model(key, http)
         body = {"contents": [{"parts": [{"file_data": {"file_uri": url}}, {"text": PROMPT}]}]}
@@ -99,8 +103,10 @@ def digest(url: str, key, http=_http) -> tuple[str, str]:
         raise YTError(_friendly(e).replace(key, "***")) from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise YTError("連不上 Google 或沒有回應") from None
+    except (HTTPException, ValueError):  # 回到一半斷線、回的不是 JSON
+        raise YTError("Google 的回應不完整，請再試一次") from None
     parts = ((resp.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts).strip()
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
     if not text:
         reason = (resp.get("candidates") or [{}])[0].get("finishReason") or (resp.get("promptFeedback") or {}).get("blockReason")
         raise YTError(f"Google 沒有回傳內容（{reason or '原因不明'}）")

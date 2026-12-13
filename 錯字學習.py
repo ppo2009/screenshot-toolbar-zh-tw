@@ -237,12 +237,15 @@ class TypoLearner:
         down = []
 
         def ask(messages, max_tokens):
+            if down:
+                raise OSError("校對模型剛才斷了")  # 同一則剩下的句子不用再試
             try:
                 return chat(messages, max_tokens)
             except OSError:
                 down.append(1)  # correct_sentence 會自己吞掉連線錯誤，只能在這裡記
                 raise
-        for text in typed_today(state) if chat is not None else ():
+        # 沒有詞表時一條都不會採用（safe_rule），讀了也是白讀
+        for text in typed_today(state) if chat is not None and words is not None else ():
             try:
                 for wrong, right in self._suspects(text, ask, words, rules):
                     if wrong not in blocked:

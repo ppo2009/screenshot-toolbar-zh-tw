@@ -35,6 +35,7 @@ STUCK_CHECK = 5
 SEND_MODEL_BUDGET = 1.2  # 送出前超過這麼久就不再問下一句；Enter 最多留 2 秒，要留時間替換
 SEND_MODEL_LIMIT = 1.5  # 已經問出去的，送出前最多等到這裡，再久就當沒問到（踩坑 91）
 CHAT_TIMEOUT = 15
+DOWN_WAIT = 3           # 模型沒開時，幾秒內不再問
 LAND_WAIT = 0.3         # 送字出去後最多等幾秒讀回來確認；慢的程式還沒收到就選下一個，字會打到別的地方（踩坑 90）
 MAX_FIELD = 20000       # 太長的文件不處理
 MIN_HAN = 4             # 太短的句子看不出前後文
@@ -76,13 +77,14 @@ class LocalModel:
         self._start_lock = threading.Lock()
         self._idle_thread = None
         self.last_used = 0.0
+        self.down_until = 0.0  # 剛問過沒開：一句話有好幾段，不能每一段都再白等一次連線
         self.retry_at = 0.0  # 啟動失敗後先別再試：每次都等 20 秒，打字時會一直白等
 
-    def _healthy(self) -> bool:
+    def _healthy(self, timeout=1.0) -> bool:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=1) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=timeout) as r:
                 return r.status == 200
-        except OSError:
+        except (OSError, HTTPException):
             return False
 
     def available(self) -> bool:
@@ -126,6 +128,7 @@ class LocalModel:
     def ensure_ready(self):
         """模型沒開就開、等它載入（可能要一分鐘）；只能在背景呼叫，不能在打字那條路上"""
         self._ensure()
+        self.down_until = 0.0
         self.last_used = time.monotonic()
 
     def chat_when_ready(self, messages, max_tokens) -> str:
@@ -136,9 +139,13 @@ class LocalModel:
     def chat(self, messages, max_tokens, deadline=None) -> str:
         """給打字改字用：模型沒開好就馬上放棄、先只用詞庫，不能讓打字卡住（11/06 22:42 卡了 53 秒）。
         deadline＝最晚等到什麼時候（time.monotonic）"""
-        if deadline is not None and time.monotonic() >= deadline:
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
             raise OSError("來不及問校對模型")
-        if not self._healthy():
+        if now < self.down_until:
+            raise OSError("校對模型剛才沒開")
+        if not self._healthy(1.0 if deadline is None else min(1.0, deadline - now)):  # 沒開時連線會等滿這個時間
+            self.down_until = time.monotonic() + DOWN_WAIT
             raise OSError("校對模型沒開或正在啟動")
         self.last_used = time.monotonic()
         wait = CHAT_TIMEOUT if deadline is None else min(CHAT_TIMEOUT, deadline - time.monotonic())
@@ -352,24 +359,27 @@ class TypingWatch:
             self.text = "" if latest is None else latest.text
             self.changed_at = self.clock()
             return
-        done = []
+        done, stopped = [], False
         write_note(f"開始替換 {len(fixes)} 處")
         for start, end, wrong, right in fixes:
             if sending and not self.gate.holding:
                 write_note("Enter 已經放行，剩下的不改")
+                stopped = True
                 break
             replaced = self.ui.replace(start, end, wrong, right)
             if replaced is None:  # 送出去了但讀不回來：對方程式太慢，再往下改會打到別的位置
                 write_note("送出的字沒有等到落地，剩下的不改")
+                stopped = True
                 break
             if replaced:
                 done.append((wrong, right))
             else:
                 write_note(f"替換失敗：{wrong}→{right}（位置對不上或輸入框不接受）")
-        self.ui.restore_caret()
+        if not stopped:  # 中途停手就別再動游標：晚到的字會打到游標那裡，已經送出的也會被拉回上一行（踩坑 96）
+            self.ui.restore_caret()
         write_note(f"替換結束：成功 {len(done)} 處")
         fresh = self.ui.read()
-        if fresh is not None:
+        if fresh is not None and fresh.key == field.key:  # 焦點換到別的輸入框了，那裡的字不是我們改的
             self.text = self.stable_text = fresh.text
             self.committed = (fresh.key, fresh.text)  # 改過字：這段字還是已確定，舊的選字狀態不算
             self._mark_all_checked(fresh.text)

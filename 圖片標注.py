@@ -87,13 +87,25 @@ def stroke_width(op):
     return op["width"] * {"marker": 3, "mosaic_pen": MOSAIC_BRUSH}.get(op["kind"], 1)
 
 
-def move_side(a, b, delta, low):
-    """a、b 是一條線兩端在某個方向的座標，把比較小（low）或比較大的那一端移動 delta，最多拉到對面旁邊，不會翻過去"""
-    gap = 1 if a != b else 0
-    first = (a <= b) == low
-    end, other = (a, b) if first else (b, a)
-    end = min(end + delta, other - gap) if low else max(end + delta, other + gap)
-    return (end, other) if first else (other, end)
+def move_corner(line, dx, dy, west, north):
+    """拉箭頭外框的一個角：移動靠近那一角的端點，最多拉到對面旁邊，不會翻過去。
+    水平或垂直的線，兩端在那個方向一樣，就跟著另一個方向決定是哪一端"""
+    x0, y0, x1, y1 = line
+    first_x = None if x0 == x1 else (x0 < x1) == west
+    first_y = None if y0 == y1 else (y0 < y1) == north
+    if first_x is None:
+        first_x = first_y
+    if first_y is None:
+        first_y = first_x
+
+    def move(a, b, delta, low, first):
+        gap = 1 if a != b else 0
+        end, other = (a, b) if first else (b, a)
+        end = min(end + delta, other - gap) if low else max(end + delta, other + gap)
+        return (end, other) if first else (other, end)
+    x0, x1 = move(x0, x1, dx, west, first_x)
+    y0, y1 = move(y0, y1, dy, north, first_y)
+    return x0, y0, x1, y1
 
 
 def paint_mosaic(img, points, width):

@@ -410,6 +410,89 @@ def test_power_cut_mid_update_can_be_rolled_back(dev, public, other, monkeypatch
             assert up.local_version(str(other)) == m["版本"]
 
 
+class PowerCut(BaseException):
+    pass
+
+
+def _cut_after_version_file(other, staged, m, monkeypatch):
+    """換檔換到 發布版本.json 已經是新的、其他檔還沒換完時斷電"""
+    real = up._put
+
+    def cut(src, dst):
+        if dst == str(other / "工具列.py"):
+            real(os.path.join(staged, up.RELEASE_FILE), str(other / up.RELEASE_FILE))
+            raise PowerCut
+        real(src, dst)
+    with monkeypatch.context() as patch:
+        patch.setattr(up, "_put", cut)
+        with pytest.raises(PowerCut):
+            up.apply_update(staged, str(other), m)
+
+
+def test_power_cut_on_the_very_first_update_is_noticed(dev, public, other, monkeypatch):
+    """剛下載來裝的電腦只有包裡附的版本號，換到一半它已經是新的：不能因此以為換好了（踩坑 96）"""
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    (other / up.RELEASE_FILE).write_text(json.dumps({"版本": "20200101-000000-aaaaaaa"}), encoding="utf-8")
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    _cut_after_version_file(other, staged, m, monkeypatch)
+    assert up.newer_release(str(other), fetch)["版本"] == m["版本"]
+    backup = up.apply_update(staged, str(other), m)
+    assert os.path.basename(backup).startswith("20200101-000000-aaaaaaa")  # 先退回完整的舊版才備份
+    assert up.newer_release(str(other), fetch) is None
+
+
+@pytest.mark.parametrize("what", ["搬家", "不見"])
+def test_power_cut_then_backup_moved_or_gone(dev, public, other, monkeypatch, what):
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+    _cut_after_version_file(other, staged, m, monkeypatch)
+    if what == "搬家":  # 整個工具資料夾換了位置，記下的路徑失效
+        info = json.loads((other / up.LOCAL_VERSION_FILE).read_text(encoding="utf-8"))
+        info["備份"] = os.path.join("Z:\\以前的位置", up.BACKUP_DIR, os.path.basename(info["備份"]))
+        (other / up.LOCAL_VERSION_FILE).write_text(json.dumps(info), encoding="utf-8")
+        up.rollback(str(other))
+        assert (other / "工具列.py").read_text(encoding="utf-8") == "VERSION = 0\n"
+        return
+    os.rename(other / up.BACKUP_DIR, other / "別的名字")
+    with pytest.raises(up.UpdateError, match="找不到"):
+        up.rollback(str(other))
+    up.apply_update(staged, str(other), m)  # 退不回去，但整包蓋過去就完整了
+    assert up.local_version(str(other)) == m["版本"] and up.newer_release(str(other), fetch) is None
+    with pytest.raises(up.UpdateError, match="找不到"):
+        up.rollback(str(other))  # 那份備份半新半舊，不能拿來回復
+
+
+def test_backup_failure_touches_nothing(dev, public, other, monkeypatch):
+    fetch = fake_github(public)
+    up.publish(str(dev), str(public))
+    m = up.newer_release(str(other), fetch)
+    staged = up.prepare(m, fetch)
+
+    def full(src, dst):
+        assert up.BACKUP_DIR in dst, "備份還沒做好就動到正式的檔"
+        raise OSError("磁碟滿")
+    monkeypatch.setattr(up, "_put", full)
+    with pytest.raises(up.UpdateError, match="沒有換檔"):
+        up.apply_update(staged, str(other), m)
+    assert os.listdir(other / up.BACKUP_DIR) == [] and not (other / up.LOCAL_VERSION_FILE).exists()
+
+
+def test_toolbar_looks_twice_before_updating(monkeypatch):
+    """背景工作剛做完、結果視窗還沒開的瞬間也像閒著：隔一秒再看一次才換"""
+    mod = toolbar_mod()
+    root = fake_toolbar(Mock())
+    root._update_idle = lambda: True
+    apply_ = Mock()
+    monkeypatch.setattr(mod.自動更新, "apply_update", apply_)
+    mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存")
+    apply_.assert_not_called()
+    assert root.after.call_args.args[0] == 1000 and root.after.call_args.args[-1] is True
+
+
 def test_unrestorable_failure_is_not_called_restored(dev, public, other, monkeypatch):
     fetch = fake_github(public)
     up.publish(str(dev), str(public))
@@ -568,7 +651,7 @@ def test_toolbar_applies_and_relaunches_when_idle(monkeypatch):
     monkeypatch.setattr(mod.自動更新, "apply_update", apply_)
     monkeypatch.setattr(mod.自動更新, "relaunch_toolbar", relaunch)
     monkeypatch.setattr(mod, "log", lambda *a: None)
-    mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存")
+    mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存", sure=True)
     apply_.assert_called_once()
     relaunch.assert_called_once()
     root.destroy.assert_called_once_with()
@@ -593,7 +676,7 @@ def test_old_window_is_hidden_before_new_one_starts(monkeypatch):
         monkeypatch.setattr(mod.自動更新, "relaunch_toolbar", relaunch)
         assert mod.toolbar_window_alive(find=lambda: root.winfo_id())
         root._update_idle = lambda: True
-        mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存")
+        mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存", sure=True)
         root.update()
         assert seen == [False]
         assert mod.toolbar_window_alive(find=lambda: root.winfo_id())
@@ -623,7 +706,7 @@ def test_toolbar_busy_postpones_and_failure_keeps_running(monkeypatch):
     root._update_idle = lambda: True
     monkeypatch.setattr(mod.自動更新, "apply_update", Mock(side_effect=up.UpdateError("壞了")))
     monkeypatch.setattr(mod, "log", lambda *a: None)
-    mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存")
+    mod.Toolbar._apply_update_when_idle(root, {"版本": "v2"}, "暫存", sure=True)
     root.destroy.assert_not_called()  # 換不成就維持原版本繼續跑
     assert root._update_running is False
 

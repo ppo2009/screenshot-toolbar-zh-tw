@@ -151,7 +151,8 @@ class ChatWindow(tk.Toplevel):
             try:
                 result["out"] = ask()
             except Exception as e:  # AI 的錯誤和其他意外都一樣：顯示在對話裡，不能讓視窗一直卡在等待
-                result["out"], result["err"] = f"（錯誤：{e}）", True
+                result["err"] = True  # 要先記：等的那邊看到 out 就當作做完了
+                result["out"] = f"（錯誤：{e}）"
 
         def poll():
             if "out" not in result:

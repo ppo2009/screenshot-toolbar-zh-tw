@@ -194,6 +194,9 @@ class Deps:
         self.typed = typed_while_waiting
         self.ai_called = False
 
+    def keys_free(self):
+        return self.wait_release()
+
     def wait_release(self):
         return True
 

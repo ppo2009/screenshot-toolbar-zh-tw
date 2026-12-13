@@ -193,6 +193,8 @@ def is_dev_copy(install_dir):
 def local_version(install_dir):
     """這台是哪一版；剛從 GitHub 下載來裝的還沒有 版本.json，看包裡附的 發布版本.json"""
     for name in (LOCAL_VERSION_FILE, RELEASE_FILE):
+        if name == RELEASE_FILE and (read_json(os.path.join(install_dir, LOCAL_VERSION_FILE)) or {}).get("更新中"):
+            break  # 換到一半斷電：包裡附的版本號可能已經是新的，其他檔還是舊的，不能信（踩坑 96）
         version = (read_json(os.path.join(install_dir, name)) or {}).get("版本")
         if _is_version(version):
             return version
@@ -311,9 +313,14 @@ def apply_update(staged, install_dir, manifest):
     files = _staged_files(staged)
     version_file = os.path.join(install_dir, LOCAL_VERSION_FILE)
     before = read_json(version_file) or {}
+    broken = False
     if before.get("更新中"):  # 上次換到一半被斷電：先退回完整的舊版，不然這次會把半新半舊的檔當成備份
-        _put_back(install_dir, before)
+        broken = not _find_backup(install_dir, before)  # 備份不見了：退不回去，但這次整包蓋過去就完整了
+        if not broken:
+            _put_back(install_dir, before)
         before = {k: v for k, v in before.items() if k not in ("更新中", "備份", "新增")}
+        if not broken:
+            _write_json_atomic(version_file, before)
     old_version = local_version(install_dir) or "未記錄"
     backup = os.path.join(install_dir, BACKUP_DIR, f"{old_version}_{datetime.now():%Y%m%d-%H%M%S}")
     added = [rel for rel in files if not os.path.exists(os.path.join(install_dir, rel))]
@@ -323,12 +330,17 @@ def apply_update(staged, install_dir, manifest):
         for rel in files:
             if rel not in added:
                 _put(os.path.join(install_dir, rel), os.path.join(backup, rel))
+    except OSError as ex:  # 還沒動到正式的檔：丟掉做到一半的備份就好，不用還原
+        shutil.rmtree(backup, ignore_errors=True)
+        raise UpdateError(f"更新前的備份做不出來，沒有換檔：{ex}") from ex
+    try:
         # 動手前先記下備份在哪：換到一半斷電，也能用「回復」放回來
         _write_json_atomic(version_file, {**before, **plan, "更新中": manifest["版本"]})
         for rel in files:
             _put(os.path.join(staged, rel), os.path.join(install_dir, rel))
         _write_json_atomic(version_file, {"版本": manifest["版本"], "提交": manifest.get("提交", ""),
-                                          "更新時間": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), **plan})
+                                          "更新時間": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                          **({} if broken else plan)})  # 半新半舊的備份不給「回復」用
     except OSError as ex:
         try:
             _put_back(install_dir, plan)
@@ -341,9 +353,20 @@ def apply_update(staged, install_dir, manifest):
     return backup
 
 
+def _find_backup(install_dir, info):
+    """備份資料夾在哪；整個工具被搬到別的位置時，記下的路徑會失效，改在現在的 _舊版 裡找。找不到回傳 None"""
+    saved = info.get("備份") or ""
+    for path in (saved, os.path.join(install_dir, BACKUP_DIR, os.path.basename(saved))):
+        if os.path.basename(saved) and os.path.isdir(path):
+            return path
+    return None
+
+
 def _put_back(install_dir, info):
     """把備份放回去，更新時多出來的檔移到 _待刪（不刪檔）。放不回去的最後一起報，重跑一次也沒關係"""
-    backup, failed = info["備份"], []
+    backup, failed = _find_backup(install_dir, info), []
+    if not backup:
+        raise UpdateError("找不到上次更新前的備份")
     for root, _, names in os.walk(backup):
         for n in names:
             src = os.path.join(root, n)
@@ -367,10 +390,8 @@ def _put_back(install_dir, info):
 def rollback(install_dir):
     """把最近一次更新前的備份放回去；回傳放回的是哪一份。退掉的那一版不會再自動裝回來"""
     info = read_json(os.path.join(install_dir, LOCAL_VERSION_FILE)) or {}
-    backup = info.get("備份")
-    if not backup or not os.path.isdir(backup):
-        raise UpdateError("找不到上次更新前的備份")
     _put_back(install_dir, info)
+    backup = _find_backup(install_dir, info)
     old = os.path.basename(backup).rsplit("_", 1)[0]
     _write_json_atomic(os.path.join(install_dir, LOCAL_VERSION_FILE),
                        {"版本": "" if old == "未記錄" else old, "回復自": info.get("更新中") or info.get("版本", ""),

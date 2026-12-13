@@ -123,7 +123,10 @@ class Selector(tk.Toplevel):
             self.crop_id = self.canvas.create_image(x0, y0, image=self.crop_img, anchor="nw")
         self.rect_id = self.canvas.create_rectangle(x0, y0, x1, y1, outline="#06C755", width=2)
         # 上面放不下就放下面，上下都貼邊就放框裡面
-        ty = y0 - 14 if y0 > 24 else y1 + 14 if y1 + 24 < self.full.height else y0 + 14
+        # 兩個螢幕高度不同時，有些地方哪個螢幕都看不到：用框所在那個螢幕的上下邊來算
+        m = monitor_info_at(self.vx + (x0 + x1) // 2, self.vy + (y0 + y1) // 2).rcMonitor
+        top, bottom = m.top - self.vy, m.bottom - self.vy
+        ty = y0 - 14 if y0 - top > 24 else y1 + 14 if y1 + 24 < bottom else y0 + 14
         self.size_id = self.canvas.create_text(x0 + 4, ty, anchor="w", fill="white",
                                                font=("Segoe UI", 10), text=f"{x1 - x0} × {y1 - y0}")
 

@@ -13,6 +13,7 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN = 0x11, 0x10, 0x12, 0x5B, 0x5C
 VK_LSHIFT, VK_RSHIFT = 0xA0, 0xA1
+VK_NOTHING = 0xE8  # Windows 沒有分配用途的鍵碼，送出去什麼都不會發生
 VK = {"A": 0x41, "C": 0x43, "V": 0x56}
 
 
@@ -73,9 +74,12 @@ def wait_modifiers_released(timeout: float = 2.0) -> bool:
 
 def send_enter() -> bool:
     """送出 Enter。使用者這時按著 Shift（接著要打大寫或標點）會變成 Shift+Enter＝換行而不是送出，
-    所以先放開再按回去；四個動作一次送進去，中間不會插進別的鍵（踩坑 90）"""
+    所以先放開再按回去；一次送進去，中間不會插進別的鍵（踩坑 90）。
+    放開和按回去的前後各夾一下沒有功能的鍵：不然輸入法只看到 Shift 按下就放開，會當成「單按 Shift」切換中英"""
     held = [k for k in (VK_LSHIFT, VK_RSHIFT) if _user32.GetAsyncKeyState(k) & 0x8000]
-    seq = ([_key(k, True) for k in held] + [_key(0x0D, False), _key(0x0D, True)] + [_key(k, False) for k in held])
+    mask = [_key(VK_NOTHING, False), _key(VK_NOTHING, True)] if held else []
+    seq = (mask + [_key(k, True) for k in held] + [_key(0x0D, False), _key(0x0D, True)]
+           + [_key(k, False) for k in held] + mask)
     arr = (INPUT * len(seq))(*seq)
     return _user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT)) == len(seq)
 

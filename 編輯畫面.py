@@ -10,11 +10,11 @@ from tkinter import filedialog, messagebox
 import claude_ai  # AI 看圖、改圖（和文字修正共用）
 from PIL import Image, ImageTk
 from AI對話 import AI_IMAGE_MAX_SIDE, ChatWindow, image_to_ai_png
-from 圖片標注 import (MIN_OP_SIZE, MIN_STEP_RADIUS, MOSAIC_BRUSH, STEP_RADIUS, _dist_to_segment, apply_ai_actions, move_side, stroke_width,
+from 圖片標注 import (MIN_OP_SIZE, MIN_STEP_RADIUS, MOSAIC_BRUSH, STEP_RADIUS, _dist_to_segment, apply_ai_actions, move_corner, stroke_width,
                       next_step_number, quick_edit_actions, render_ops, scale_ai_ops, step_op_bbox, text_op_bbox)
 from 工具紀錄 import log
 from 文字辨識 import OCR_FAIL_PREFIX, TextWindow, run_ocr_async
-from 螢幕視窗 import cursor_monitor_info, dark_title_bar_soon, monitor_dpi_at_cursor, window_frame_heights
+from 螢幕視窗 import cursor_monitor_info, dark_title_bar_soon, monitor_dpi_at_cursor, monitor_info_at, window_frame_heights
 
 user32 = ctypes.windll.user32
 SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "截圖")  # 截圖自動存檔、另存新檔的預設資料夾
@@ -213,10 +213,12 @@ class Editor(tk.Toplevel):
     def _keep_in_work(self):
         """旋轉、裁切後視窗變寬或變高，超出螢幕就搬回正中間；沒超出就不動它"""
         self.update_idletasks()
-        work, (ww, wh) = self._work, self._work_wh
         top, bottom = window_frame_heights(monitor_dpi_at_cursor())
         w, h = self.winfo_reqwidth(), self.winfo_reqheight() + top + bottom
         x, y = self.winfo_x(), self.winfo_y()
+        # 人可能已經把視窗搬到另一個螢幕：看左上角現在在哪個螢幕，不是剛打開時那一個
+        work = monitor_info_at(x + 40, y + 10).rcWork
+        ww, wh = work.right - work.left, work.bottom - work.top
         if x < work.left or y < work.top or x + w > work.right or y + h > work.bottom:
             self.geometry(f"+{max(work.left, work.left + (ww - w) // 2)}+{max(work.top, work.top + (wh - h) // 2)}")
 
@@ -350,9 +352,7 @@ class Editor(tk.Toplevel):
                 p = self.to_img(e)
                 dx = p[0] - self._sel_drag_last[0]
                 dy = p[1] - self._sel_drag_last[1]
-                if not self._sel_changed:  # 一次拖曳只記一筆，而且真的有動才記
-                    self._remember()
-                    self._sel_changed = True
+                before = None if self._sel_changed else self._snapshot()
                 if getattr(self, '_sel_resize_handle', None):
                     # 每次都從開始的樣子重算：一點一點加的話，慢慢拉時每步不到 1 的零頭會被捨掉，字永遠拉不大
                     start, original = self._sel_resize_from
@@ -360,6 +360,10 @@ class Editor(tk.Toplevel):
                     self._resize_op(self.selected_idx, self._sel_resize_handle, p[0] - start[0], p[1] - start[1])
                 else:
                     self._shift_op(self.selected_idx, dx, dy)
+                # 一次拖曳只記一筆，而且標注真的變了才記：不然拉沒有作用的角，Ctrl+Z 會像沒反應
+                if before is not None and self.ops[self.selected_idx] != before[1][self.selected_idx]:
+                    self._remember(before)
+                    self._sel_changed = True
                 self._sel_drag_last = p
                 self.redraw()
             return
@@ -579,11 +583,8 @@ class Editor(tk.Toplevel):
             grow = {"se": dx + dy, "nw": -dx - dy, "ne": dx - dy, "sw": -dx + dy}[handle] / 2
             op["r"] = max(MIN_STEP_RADIUS, round(op["r"] + grow))
         elif kind == "arrow":
-            x0, y0, x1, y1 = op["line"]
-            # 抓哪個角就動那一邊的端點；箭頭可能是從右往左、從下往上畫的，不能固定當成終點在右下
-            x0, x1 = move_side(x0, x1, dx, 'w' in handle)
-            y0, y1 = move_side(y0, y1, dy, 'n' in handle)
-            op["line"] = (x0, y0, x1, y1)
+            # 箭頭可能是從右往左、從下往上畫的，不能固定當成終點在右下
+            op["line"] = move_corner(op["line"], dx, dy, 'w' in handle, 'n' in handle)
         elif kind in ("pen", "marker", "mosaic_pen"):
             # 只能拉右下角；用筆畫真正的點算，外框多留的筆寬不能一起縮放
             if handle != 'se':

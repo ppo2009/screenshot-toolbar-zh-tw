@@ -27,6 +27,9 @@ class Deps:
     def wait_release(self):
         return self.keys_win.wait_modifiers_released()
 
+    def keys_free(self):
+        return not self.keys_win.modifier_down()
+
     def send(self, letter):
         return self.keys_win.send_ctrl(letter)
 
@@ -81,8 +84,9 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
         return "error", "命令列視窗不能原地處理（Ctrl+C 會中斷指令）；請反白複製後用工具列的 AI"
     original = deps.get_text()  # 中途失敗要還給使用者；成功的話結果留在剪貼簿（貼上還沒落地就換掉會貼錯）
 
-    def give_up(message):
-        if original is not None and deps.get_text() != original:
+    def give_up(message, copied=None):
+        """copied＝我們複製進剪貼簿的內容。還是那一份才還原；人在等的時候自己複製了別的，就不能換掉"""
+        if copied is not None and original is not None and (deps.get_text() or "") == copied:
             deps.set_text(original)
         return "error", message
 
@@ -102,11 +106,11 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
             return give_up("抓不到輸入框的字（這個視窗不能複製）")
     text = deps.get_text() or ""
     if not text.strip():
-        return give_up("輸入框是空的")
+        return give_up("輸入框是空的", text)
     try:
         result = rewrite(mode, text)
     except Exception as e:  # AIError 的訊息已是中文、不含金鑰
-        return give_up(f"{mode}失敗：{e}")
+        return give_up(f"{mode}失敗：{e}", text)
     if first_timed_out:
         # 第一次複製逾時，可能還有排隊沒回來的 Ctrl+C：等到離最後一次複製滿 LATE_COPY_WAIT 讓它們先落地，
         # 不然會被誤認成下面「再確認」那次的回應，誤判反白還在而貼上（Argon 審查 2026-11-11）。
@@ -134,7 +138,8 @@ def run(mode: str, rewrite, deps) -> tuple[str, str]:
         return "clipboard", f"已{mode}，但輸入框的內容動過了，沒有自動貼上；確認後按 Ctrl+V"
     if deps.get_text() != result and not deps.set_text(result):  # 貼上前最後確認一次沒被晚到的複製換掉
         return "error", "結果放不進剪貼簿，請再按一次"
-    if not deps.wait_release() or deps.foreground() != window:  # 貼上前最後看一次：貼錯視窗沒辦法收回
+    # 貼上前最後看一次：貼錯視窗沒辦法收回。這時按著鍵就是人在做別的事，等他放開再貼，內容可能已經變了，所以不等
+    if not deps.keys_free() or deps.foreground() != window:
         return "clipboard", f"已{mode}，但視窗或按鍵動過了，沒有自動貼上；回到原視窗按 Ctrl+V"
     deps.send("V")
     return "replaced", f"✓ 已{mode}，確認後按 Enter 送出"

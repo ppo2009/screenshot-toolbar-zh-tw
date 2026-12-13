@@ -37,6 +37,9 @@ class _Deps:
     def __init__(self, text):
         self.clip, self.seq_no, self.sent = text, 0, []
 
+    def keys_free(self):
+        return self.wait_release()
+
     def wait_release(self):
         return True
 

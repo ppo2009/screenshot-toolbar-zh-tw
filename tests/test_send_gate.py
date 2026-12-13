@@ -450,7 +450,7 @@ def test_typing_does_not_wait_for_model_starting(tmp_path):
     exe, gguf = tmp_path / "x.exe", tmp_path / "x.gguf"
     exe.write_text(""), gguf.write_text("")
     model = w.LocalModel(exe=str(exe), model=str(gguf), port=1)
-    model._healthy = lambda: False
+    model._healthy = lambda *a: False
     model._start_lock.acquire()  # 背景正在啟動
     try:
         started = time.monotonic()

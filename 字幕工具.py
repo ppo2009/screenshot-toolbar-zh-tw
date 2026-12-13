@@ -99,9 +99,12 @@ def 組SRT(條目):
     return "".join(f"{i}\n{時間字串(起)} --> {時間字串(迄)}\n{字}\n\n" for i, (起, 迄, 字) in enumerate(條目, 1))
 
 
+PROBE_TIMEOUT = 60  # 只是讀檔頭；卡住的話整個加字幕會一直掛著
+
+
 def 影片大小(ffmpeg, 影片, run=subprocess.run):
     r = run([ffmpeg, "-hide_banner", "-i", 影片], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            timeout=PROBE_TIMEOUT, creationflags=subprocess.CREATE_NO_WINDOW)
     m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", r.stderr or "")
     return (int(m.group(1)), int(m.group(2))) if m else (1920, 1080)
 
@@ -109,8 +112,10 @@ def 影片大小(ffmpeg, 影片, run=subprocess.run):
 def 有聲音(ffmpeg, 影片, run=subprocess.run):
     """抓不到電腦聲音、也沒有麥克風時，存下來的影片沒有音軌；直接拿去辨識會出錯，其實只是沒有語音"""
     r = run([ffmpeg, "-hide_banner", "-i", 影片], capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW)
-    return "Audio:" in (r.stderr or "")
+            timeout=PROBE_TIMEOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    if "Audio:" not in (r.stderr or "") and "Video:" not in (r.stderr or ""):
+        raise RuntimeError("影片打不開")  # 連畫面都讀不到，不能說成沒有語音
+    return "Audio:" in r.stderr
 
 
 def 燒字幕指令(ffmpeg, 影片, srt名, 輸出, 編碼器):
@@ -164,7 +169,7 @@ def 主程式(參數=None):
     p.add_argument("--模型", required=True)
     a = p.parse_args(參數)
     a.影片 = os.path.abspath(a.影片)  # 燒字幕是在暫存資料夾裡執行 ffmpeg，相對路徑到那裡就找不到
-    if os.path.exists(a.ffmpeg):  # 只寫「ffmpeg」（靠 PATH 找）的不能動
+    if os.path.isfile(a.ffmpeg):  # 只寫「ffmpeg」（靠 PATH 找）的不能動
         a.ffmpeg = os.path.abspath(a.ffmpeg)
     根, _ = os.path.splitext(a.影片)
     try:

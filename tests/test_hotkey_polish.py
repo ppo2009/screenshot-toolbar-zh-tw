@@ -24,6 +24,9 @@ class FakeDeps:
         self.clip, self._seq, self.sent, self.window = "舊的剪貼簿", 1, [], 100
         self.all_selected = False
 
+    def keys_free(self):
+        return self.wait_release()
+
     def wait_release(self):
         return self.released
 

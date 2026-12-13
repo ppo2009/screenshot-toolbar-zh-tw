@@ -96,6 +96,28 @@ def test_arrow_resize_moves_the_grabbed_corner(ed, line, handle, want):
     assert ed.ops[0]["line"] == want
 
 
+@pytest.mark.parametrize("line,handle,dx,dy,want", [
+    ((100, 200, 300, 200), "ne", 50, -50, (100, 200, 350, 150)),  # 水平往右：尖端整個跟著走，箭尾不動
+    ((300, 200, 100, 200), "se", 50, 50, (350, 250, 100, 200)),   # 水平往左：右邊是箭尾
+    ((200, 100, 200, 300), "sw", -50, 50, (200, 100, 150, 350)),  # 垂直往下
+    ((200, 300, 200, 100), "ne", 50, -50, (200, 300, 250, 50)),   # 垂直往上
+])
+def test_flat_arrow_resize_moves_one_end_only(ed, line, handle, dx, dy, want):
+    ed.ops = [arrow(*line)]
+    ed._resize_op(0, handle, dx, dy)
+    assert ed.ops[0]["line"] == want
+
+
+def test_drag_that_changes_nothing_leaves_no_undo_step(ed):
+    ed.ops = [stroke("pen", [(100, 100), (200, 200)], 6)]
+    x0, y0 = (int(v) - 5 for v in ed._op_bbox(ed.ops[0])[:2])
+    ed.press(at(x0, y0))
+    assert ed._sel_resize_handle == "nw"  # 筆畫只有右下角能拉
+    ed.drag(at(x0 - 20, y0 - 20))
+    ed.release(at(x0 - 20, y0 - 20))
+    assert ed._undo_stack == []
+
+
 def test_arrow_does_not_flip_over(ed):
     ed.ops = [arrow(100, 100, 200, 200)]
     ed._resize_op(0, "se", -500, -500)
@@ -135,15 +157,20 @@ def test_big_capture_is_redrawn_after_shrinking(monkeypatch):
     assert steps == ["縮小", "重畫"]
 
 
-@pytest.mark.parametrize("pos,moved", [((900, 100), True), ((100, 700), True), ((100, 100), False)])
+@pytest.mark.parametrize("pos,moved", [((900, 100), True), ((100, 700), True), ((100, 100), False),
+                                       ((2100, 100), False), ((2900, 100), True)])
 def test_rotated_window_stays_on_screen(monkeypatch, pos, moved):
     placed = []
     e = bare_editor(update_idletasks=lambda: None, winfo_reqwidth=lambda: 300, winfo_reqheight=lambda: 400,
-                    winfo_x=lambda: pos[0], winfo_y=lambda: pos[1], geometry=placed.append, _work_wh=(1000, 800),
-                    _work=SimpleNamespace(left=0, top=0, right=1000, bottom=800))
+                    winfo_x=lambda: pos[0], winfo_y=lambda: pos[1], geometry=placed.append)
     monkeypatch.setattr(編輯畫面, "monitor_dpi_at_cursor", lambda: 96)
+    left = 2000 if pos[0] >= 2000 else 0  # 兩個螢幕：看視窗現在在哪一個
+    monkeypatch.setattr(編輯畫面, "monitor_info_at", lambda x, y: SimpleNamespace(
+        rcWork=SimpleNamespace(left=left, top=0, right=left + 1000, bottom=800)))
     e._keep_in_work()
     assert bool(placed) is moved
+    if placed:
+        assert left <= int(placed[0].split("+")[1]) <= left + 700
 
 
 def test_ai_edit_answer_for_an_old_image_is_dropped(monkeypatch):
@@ -168,15 +195,20 @@ def test_ai_edit_answer_for_an_old_image_is_dropped(monkeypatch):
 
 def size_label_y(root, box):
     canvas = tk.Canvas(root)
-    s = SimpleNamespace(canvas=canvas, full=Image.new("RGB", (300, 200)), crop_id=None, rect_id=None, size_id=None, crop_img=None)
+    s = SimpleNamespace(canvas=canvas, vx=0, vy=0, full=Image.new("RGB", (300, 200)), crop_id=None, rect_id=None, size_id=None, crop_img=None)
     選取畫面.Selector._draw_selection(s, *box)
     return canvas.coords(s.size_id)[1]
 
 
-def test_size_label_is_always_on_screen(root):
+def test_size_label_is_always_on_screen(root, monkeypatch):
+    screen = SimpleNamespace(top=0, bottom=200)
+    monkeypatch.setattr(選取畫面, "monitor_info_at", lambda x, y: SimpleNamespace(rcMonitor=screen))
     assert size_label_y(root, (10, 100, 90, 150)) == 86   # 平常在框上面
     assert size_label_y(root, (10, 0, 90, 150)) == 164    # 貼上邊：放下面
     assert size_label_y(root, (10, 0, 90, 200)) == 14     # 上下都貼邊：放框裡
+    screen.top, screen.bottom = 60, 150                   # 這個螢幕比隔壁矮：上下有看不到的空白區
+    assert size_label_y(root, (10, 60, 90, 100)) == 114
+    assert size_label_y(root, (10, 60, 90, 150)) == 74
 
 
 def test_toolbar_is_placed_on_the_monitor_of_the_selection(root, monkeypatch):
@@ -277,6 +309,34 @@ def test_broken_ai_answer_is_a_readable_error(post):
         claude_ai.rewrite_text("潤稿", "內容", "k", post=post, counter=lambda: 1)
 
 
+@pytest.mark.parametrize("answer", [{}, {"content": None}, {"content": [None]}, {"content": [{"type": "text", "text": None}]}])
+def test_ai_answer_with_missing_parts_is_a_readable_error(answer):
+    with pytest.raises(claude_ai.AIError, match="不完整"):
+        claude_ai.rewrite_text("潤稿", "內容", "k", post=lambda *a, **k: answer, counter=lambda: 1)
+
+
+def test_real_post_survives_non_object_answer(monkeypatch):
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def read(self):
+            return b"null"
+    monkeypatch.setattr(claude_ai.urllib.request, "urlopen", lambda *a, **k: Reply())
+    monkeypatch.setattr(claude_ai, "record_cost", lambda *a, **k: pytest.fail("沒有用量可以記"))
+    assert claude_ai._http_post({}, "k") is None
+
+
+@pytest.mark.parametrize("models,answer", [(None, {}), ({"models": [{}, None]}, {}), ("好", None), ("好", {"candidates": [None]}),
+                                           ("好", {"candidates": [{"content": {"parts": [{"text": None}]}}]})])
+def test_google_answer_with_missing_parts_is_a_readable_error(models, answer):
+    with pytest.raises(yt_digest.YTError, match="不完整"):
+        yt_digest.digest("u", "k", lambda m, *a: (MODELS if models == "好" else models) if m == "GET" else answer)
+
+
 def test_missing_key_says_which_file():
     with pytest.raises(claude_ai.AIError) as e:
         claude_ai.rewrite_text("潤稿", "內容", None, counter=lambda: 1)
@@ -331,6 +391,8 @@ def test_video_without_sound_is_not_a_failure(monkeypatch, capsys):
         return SimpleNamespace(stderr="Stream #0:0: Video: h264, 1280x720")
     assert 字幕工具.有聲音("f", "a.mp4", run=probe) is False
     assert 字幕工具.有聲音("f", "a.mp4", run=lambda *a, **k: SimpleNamespace(stderr="Stream #0:1: Audio: aac")) is True
+    with pytest.raises(RuntimeError):  # 打不開不是沒有語音
+        字幕工具.有聲音("f", "a.mp4", run=lambda *a, **k: SimpleNamespace(stderr="Invalid data found"))
     monkeypatch.setattr(字幕工具, "影片大小", lambda *a: (1280, 720))
     monkeypatch.setattr(字幕工具, "有聲音", lambda *a: False)
     monkeypatch.setattr(字幕工具, "辨識", lambda *a: pytest.fail("沒有聲音不用辨識"))

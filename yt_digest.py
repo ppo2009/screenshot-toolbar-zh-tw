@@ -98,17 +98,17 @@ def digest(url: str, key, http=_http) -> tuple[str, str]:
         model = pick_model(key, http)
         body = {"contents": [{"parts": [{"file_data": {"file_uri": url}}, {"text": PROMPT}]}]}
         resp = http("POST", f"{API}/{model}:generateContent", key, body)
+        first = (resp.get("candidates") or [{}])[0]
+        text = "".join(p.get("text", "") for p in (first.get("content") or {}).get("parts") or [] if not p.get("thought")).strip()
+        reason = first.get("finishReason") or (resp.get("promptFeedback") or {}).get("blockReason")
     except urllib.error.HTTPError as e:
         # Google 新版金鑰不一定是 AIza 開頭：除了樣式，也直接遮掉這把金鑰本身
         raise YTError(_friendly(e).replace(key, "***")) from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise YTError("連不上 Google 或沒有回應") from None
-    except (HTTPException, ValueError):  # 回到一半斷線、回的不是 JSON
+    except (HTTPException, ValueError, AttributeError, KeyError, TypeError):  # 回到一半斷線、不是 JSON、少了欄位或型別不對
         raise YTError("Google 的回應不完整，請再試一次") from None
-    parts = ((resp.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
     if not text:
-        reason = (resp.get("candidates") or [{}])[0].get("finishReason") or (resp.get("promptFeedback") or {}).get("blockReason")
         raise YTError(f"Google 沒有回傳內容（{reason or '原因不明'}）")
     return text, model.split("/")[-1]
 

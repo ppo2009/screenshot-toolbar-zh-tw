@@ -93,6 +93,9 @@ class SlowApp:
         self.clip, self.seqn, self.sel, self.pasted, self.sent = "舊剪貼簿", 1, "使用者選的字", None, []
         self._lock = threading.Lock()
 
+    def keys_free(self):
+        return self.wait_release()
+
     def wait_release(self):
         return True
 

@@ -228,6 +228,8 @@ def restart_app(name):
         if not app_running(name):
             break
         time.sleep(0.5)
+    else:  # 沒關掉就開，只會叫出舊視窗，什麼都沒重新載入
+        raise RuntimeError(f"{name} 關不掉")
     time.sleep(1)
     os.startfile(APPS[name]["id"])
 
@@ -533,9 +535,12 @@ class Toolbar(tk.Tk):
             widgets += w.winfo_children()
         return not any(isinstance(w, tk.Toplevel) and w.state() != "withdrawn" for w in widgets)
 
-    def _apply_update_when_idle(self, manifest, staged):
+    def _apply_update_when_idle(self, manifest, staged, sure=False):
         if not self._update_idle():
             self.after(60 * 1000, self._apply_update_when_idle, manifest, staged)
+            return
+        if not sure:  # 背景工作剛做完、結果視窗還沒開出來（最多 0.3 秒）看起來也是閒著：隔一秒再看一次
+            self.after(1000, self._apply_update_when_idle, manifest, staged, True)
             return
         try:
             backup = 自動更新.apply_update(staged, HERE, manifest)

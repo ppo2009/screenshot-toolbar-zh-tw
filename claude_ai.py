@@ -136,7 +136,8 @@ def _http_post(body: dict, key: str) -> dict:
                  "content-type": "application/json"})
     with urllib.request.urlopen(req, timeout=90) as r:
         resp = json.load(r)
-    record_cost(body.get("model", AI_MODEL), resp.get("usage") or {})
+    if isinstance(resp, dict):  # 不是的話由 _send 說「回應不完整」
+        record_cost(body.get("model", AI_MODEL), resp.get("usage") or {})
     return resp
 
 
@@ -184,10 +185,11 @@ def _send(body: dict, key: str | None, post, counter) -> tuple[str, bool]:
         raise AIError("連不上網路或 API 沒回應") from None
     except (HTTPException, ValueError):  # 回到一半斷線、回的不是 JSON（例如中間的代理回了網頁）
         raise AIError("AI 服務的回應不完整，請再試一次") from None
-    if not isinstance(resp, dict):
-        raise AIError("AI 服務的回應不完整，請再試一次")
-    out = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text").strip()
-    return out, resp.get("stop_reason") == "max_tokens"
+    try:
+        out = "".join(b["text"] for b in resp["content"] if b["type"] == "text").strip()
+        return out, resp.get("stop_reason") == "max_tokens"
+    except (AttributeError, KeyError, TypeError):  # 少了欄位或型別不對
+        raise AIError("AI 服務的回應不完整，請再試一次") from None
 
 
 def _call(system: str, content, key: str | None, max_tokens: int, post, counter) -> str:

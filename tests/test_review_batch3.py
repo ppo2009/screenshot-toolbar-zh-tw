@@ -178,6 +178,24 @@ def test_stops_after_text_that_did_not_land():
     watch.notify.assert_not_called()
 
 
+def test_caret_is_left_alone_after_stopping_midway():
+    """停手後再搬游標，晚到的字會打到游標那裡（踩坑 96）"""
+    ui, watch, show, settle = watcher()
+    ui.restore_caret = lambda: pytest.fail("停手了還在動游標")
+    type_sentence(show)
+    ui.answers = [None]
+    settle()
+
+
+def test_text_of_another_field_is_not_taken_as_ours():
+    ui, watch, show, settle = watcher()
+    type_sentence(show)
+    ui.restore_caret = lambda: setattr(ui, "field", w.Field(OTHER, "在說", True, False))  # 改完的瞬間焦點換走
+    settle()
+    assert watch.committed is None or watch.committed[0] == KEY
+    assert watch._read().composing is True
+
+
 class Gate:
     """假的把關：holding 照腳本一次次回答，最後一個一直用"""
     active = True
@@ -280,7 +298,7 @@ def test_enter_released_with_alt_down_is_still_matched():
 
 @pytest.mark.parametrize("held,want", [
     (set(), [(0x0D, 0), (0x0D, 2)]),
-    ({0xA0}, [(0xA0, 2), (0x0D, 0), (0x0D, 2), (0xA0, 0)]),
+    ({0xA0}, [(0xE8, 0), (0xE8, 2), (0xA0, 2), (0x0D, 0), (0x0D, 2), (0xA0, 0), (0xE8, 0), (0xE8, 2)]),
 ])
 def test_enter_is_sent_without_shift(monkeypatch, held, want):
     """按著 Shift 送 Enter 會變成換行：先放開、送完再按回去。假的 SendInput，不會真的送鍵"""
@@ -302,6 +320,9 @@ class Polish:
     def __init__(self, box="我以經打完", selected=None):
         self.box, self.selected, self.clip, self.n, self.sent = box, selected, "原本複製的", 1, []
         self.window, self.released, self.on_send = 100, True, lambda letter: None
+
+    def keys_free(self):
+        return self.wait_release()
 
     def wait_release(self):
         return self.released
@@ -363,6 +384,24 @@ def test_polish_does_not_send_keys_while_shift_is_down():
     assert status == "clipboard" and d.sent == ["C"] and "按著" in msg
 
 
+def test_polish_does_not_wait_for_keys_right_before_pasting():
+    """最後一刻按著鍵＝人在做別的事；等他放開再貼，會貼到已經變了的內容上"""
+    d = Polish(selected="我以經打完")
+    d.keys_free = lambda: False
+    status, _ = inplace_polish.run("潤稿", lambda m, t: "潤好的", d)
+    assert status == "clipboard" and "V" not in d.sent
+
+
+def test_polish_failure_keeps_what_the_user_copied_meanwhile():
+    d = Polish()
+
+    def ai(mode, t):
+        d.set_text("等的時候新複製的")
+        raise RuntimeError("沒額度")
+    inplace_polish.run("潤稿", ai, d)
+    assert d.clip == "等的時候新複製的"
+
+
 def test_polish_failure_gives_clipboard_back():
     d = Polish()
 
@@ -394,7 +433,7 @@ def model(tmp_path):
 
 def test_chat_never_starts_the_model(model, monkeypatch):
     monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **k: pytest.fail("打字時不能啟動模型"))
-    model._healthy = lambda: False
+    model._healthy = lambda *a: False
     with pytest.raises(OSError):
         model.chat([], 1)
 
@@ -409,7 +448,7 @@ def test_learner_chat_starts_the_model(model):
 
 
 def test_chat_respects_deadline(model, monkeypatch):
-    model._healthy = lambda: True
+    model._healthy = lambda *a: True
     waits = []
 
     def urlopen(req, timeout):
@@ -425,8 +464,21 @@ def test_chat_respects_deadline(model, monkeypatch):
     assert len(waits) == 2
 
 
+def test_model_down_is_only_asked_once_per_sentence(model):
+    """沒開時每問一次要白等 1 秒；一句話有好幾段，Enter 只留得住 2 秒"""
+    waits = []
+    model._healthy = lambda *a: waits.append(a) or False
+    for _ in range(4):
+        with pytest.raises(OSError):
+            model.chat([], 1, time.monotonic() + 0.4)
+    assert len(waits) == 1 and 0 < waits[0][0] <= 0.4
+    model._ensure = lambda: None
+    model.ensure_ready()
+    assert model.down_until == 0.0  # 開好了就馬上能問
+
+
 def test_half_answer_counts_as_model_down(model, monkeypatch):
-    model._healthy = lambda: True
+    model._healthy = lambda *a: True
 
     def urlopen(req, timeout):
         raise http.client.IncompleteRead(b"")
@@ -520,6 +572,24 @@ def test_learner_does_not_mark_read_when_model_is_down(tmp_path, today):
     assert offsets(ln) == {"a.jsonl": 999}
 
 
+def test_learner_does_not_read_without_word_list(tmp_path, today):
+    ln = learner(tmp_path, "{}")
+    ln.words_loader = lambda: None
+    ln.scan(lambda m, n: pytest.fail("學不到東西，不用問"))
+    assert offsets(ln) == {}
+
+
+def test_learner_stops_asking_once_model_is_down(tmp_path, today, monkeypatch):
+    monkeypatch.setattr(錯字學習, "typed_today", lambda state: ["這個工具依職沒反應，那個工具依職沒反應，全部工具依職沒反應"])
+    asked = []
+
+    def down(m, n):
+        asked.append(1)
+        raise OSError("連不上")
+    learner(tmp_path, "{}").scan(down)
+    assert len(asked) == 1
+
+
 def test_learner_creates_missing_dictionary_but_keeps_broken_one(tmp_path):
     ln = learner(tmp_path)
     assert ln.add_rules({"依職": "一直"}) == 1 and ln._load_dict() == {"依職": "一直"}
@@ -563,6 +633,15 @@ def test_restart_failure_is_reported(monkeypatch, broken, want):
     mod.Toolbar._reload_poll(tb)
     tb.flash.assert_called_once_with(want, None)
     assert tb.reload_busy is False
+
+
+def test_app_that_will_not_close_is_not_restarted(monkeypatch):
+    monkeypatch.setattr(mod, "_ps", lambda cmd: "")
+    monkeypatch.setattr(mod, "app_running", lambda name: True)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mod.os, "startfile", lambda p: pytest.fail("沒關掉就不能開"))
+    with pytest.raises(RuntimeError):
+        mod.restart_app("Claude")
 
 
 def test_full_screen_without_sound_device_is_not_a_failure(monkeypatch):

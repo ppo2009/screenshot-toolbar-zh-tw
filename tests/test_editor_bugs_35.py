@@ -124,8 +124,8 @@ def test_backspace_in_ai_entry_keeps_selected_rect(editor):
 
 
 def test_ctrl_z_in_text_box_keeps_previous_annotation(editor):
+    editor._remember()
     editor.ops = [_rect()]
-    editor._undo_stack = [("ops", 0, 1)]
     editor.set_tool("text")
     editor._start_inline_text(50, 50, (60, 60))
     run = editor._key_guard(lambda e: editor.undo())
@@ -135,8 +135,8 @@ def test_ctrl_z_in_text_box_keeps_previous_annotation(editor):
 
 def test_ctrl_z_on_canvas_still_undoes(editor):
     """自我檢查：不在輸入欄時 Ctrl+Z 照樣復原"""
+    editor._remember()
     editor.ops = [_rect()]
-    editor._undo_stack = [("ops", 0, 1)]
     editor._key_guard(lambda e: editor.undo())(SimpleNamespace(widget=editor.canvas, keysym="z"))
     assert editor.ops == []
 

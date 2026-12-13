@@ -118,6 +118,9 @@ def test_tray_event_reaches_tk_main_thread(monkeypatch):
         for name in ("capture_full", "record_button", "open_folder", "_confirm_exit"):
             setattr(root, name, Mock())
         root._on_tray = lambda event=None: mod.Toolbar._on_tray(root)
+        root.event_queue = queue.Queue()
+        root._poll_events = lambda: mod.Toolbar._poll_events(root)
+        root._poll_events()
         mod.Toolbar._start_tray(root)
         # 跟真的一樣：主執行緒在跑 mainloop 時，圖示的執行緒才送進來
         root.after(50, lambda: threading.Thread(target=made["forward"], args=("capture",)).start())
@@ -128,9 +131,8 @@ def test_tray_event_reaches_tk_main_thread(monkeypatch):
         root.destroy()
 
 
-def test_click_before_mainloop_is_not_replayed_later(monkeypatch):
-    """工具列還沒進 mainloop 就點圖示：那一下送不進 Tk（RuntimeError），不能留在佇列裡，
-    否則下次點一下會連做兩次；殘留的是「結束」就會莫名跳出結束確認（2026-12-08 實測重現）"""
+def test_click_before_mainloop_runs_once_right_away(monkeypatch):
+    """工具列還沒進 mainloop 就點圖示：等一就緒就做、只做一次，不能拖到下次點擊才一起做（踩坑 77、82）"""
     import threading
     root = tk.Tk()
     root.withdraw()
@@ -150,20 +152,21 @@ def test_click_before_mainloop_is_not_replayed_later(monkeypatch):
         for name in ("capture_full", "record_button", "open_folder"):
             setattr(root, name, Mock())
         root._on_tray = lambda event=None: mod.Toolbar._on_tray(root)
+        root.event_queue = queue.Queue()
+        root._poll_events = lambda: mod.Toolbar._poll_events(root)
+        root._poll_events()
         mod.Toolbar._start_tray(root)
 
         def early():
-            try:
-                made["forward"]("exit")
-            except RuntimeError:
-                pass  # 系統匣那邊會記一行
+            made["forward"]("exit")
         t = threading.Thread(target=early)
         t.start()
         t.join()
-        root.after(50, lambda: threading.Thread(target=made["forward"], args=("capture",)).start())
+        root.after(400, lambda: calls.append("第二次點擊"))
+        root.after(400, lambda: threading.Thread(target=made["forward"], args=("capture",)).start())
         root.after(5000, root.quit)
         root.mainloop()
-        assert calls == ["capture"]
+        assert calls == ["exit", "第二次點擊", "capture"]
     finally:
         root.destroy()
 

@@ -74,7 +74,7 @@ def test_tool_is_in_editor():
 def editor(ops=None, tool="step", width=6):
     ed = SimpleNamespace(tool=tool, ops=ops if ops is not None else [], color=RED, width=width, s=1.0,
                          base=Image.new("RGB", (200, 200), "white"), redraw=Mock(), canvas=SimpleNamespace(focus_set=Mock()),
-                         selected_idx=None)
+                         selected_idx=None, _remember=Mock())
     ed.to_img = lambda e: 編輯畫面.Editor.to_img(ed, e)
     return ed
 

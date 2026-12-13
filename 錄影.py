@@ -110,15 +110,24 @@ def _remove_files(paths):
             pass
 
 
+def mux_timeout(*paths):
+    """合成最多等幾秒：正常遠比這快，只用來認出卡死（每秒處理不到 2 MB），長錄影不會被誤殺"""
+    return 120 + sum(os.path.getsize(p) for p in paths) / 2_000_000
+
+
 def finish_recording(ffmpeg, video, audio_file, audio_format, offset, path, has_mic, run=subprocess.run):
     """把暫存的畫面、聲音變成正式影片。出錯時丟出例外，暫存檔由呼叫的人保留，影片才不會不見"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if audio_format and audio_file and os.path.isfile(audio_file) and os.path.getsize(audio_file) > 0:
-        r = run(mux_args(ffmpeg, video, audio_file, audio_format, offset, path, has_mic=has_mic),
-                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        if r.returncode == 0 and os.path.isfile(path):
-            return path
-        log(f"畫面和聲音合成失敗，改存沒有聲音的影片：{(r.stderr or b'')[-300:]!r}")
+        try:
+            r = run(mux_args(ffmpeg, video, audio_file, audio_format, offset, path, has_mic=has_mic),
+                    capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=mux_timeout(video, audio_file))
+        except subprocess.TimeoutExpired as ex:  # 沒有時限的話，按鈕會一直停在「存檔中」（踩坑 83）
+            log(f"畫面和聲音合成卡住 {ex.timeout:.0f} 秒，改存沒有聲音的影片")
+        else:
+            if r.returncode == 0 and os.path.isfile(path):
+                return path
+            log(f"畫面和聲音合成失敗，改存沒有聲音的影片：{(r.stderr or b'')[-300:]!r}")
     shutil.move(video, path)
     return path
 
@@ -264,19 +273,29 @@ class RegionRecorder:
         except OSError:
             return "（沒有訊息）"
 
+    def _kill(self, proc):
+        """強制結束並等它真的結束：還沒結束時暫存影片被它佔著，搬不走也刪不掉"""
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError) as ex:
+            log(f"ffmpeg 強制結束不順利：{ex!r}")
+
     def stop(self):
         """送 q 讓 ffmpeg 收尾，再合成聲音；回傳影片路徑。存不起來就回傳 None，暫存檔留著，下次開啟再救"""
         proc, self.proc = self.proc, None
         if proc is None:
             return None
         try:
-            proc.communicate(b"q", timeout=STOP_WAIT)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            proc.kill()
-        self._release_job()  # ffmpeg 已經收尾或被砍掉，代號可以還了
-        audio = self._stop_audio()
+            try:
+                proc.communicate(b"q", timeout=STOP_WAIT)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                self._kill(proc)
+        finally:  # 不管前面怎麼出錯，代號要還、錄音要停，不然會在背景一直寫檔
+            self._release_job()
+            audio = self._stop_audio()
         temps = (self._tmp_video, self._tmp_audio, self._tmp_log, self._tmp_note)
-        if not os.path.isfile(self._tmp_video) or os.path.getsize(self._tmp_video) == 0:
+        if not os.path.isfile(self._tmp_video) or os.path.getsize(self._tmp_video) < MIN_RECOVER_BYTES:
             log(f"沒有錄到畫面：{self._ffmpeg_error()}")
             _remove_files(temps)
             return None

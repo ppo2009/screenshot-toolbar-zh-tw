@@ -17,6 +17,7 @@ import tempfile
 from ctypes import wintypes
 
 字幕字高比例 = 16 / 288  # 字幕字體佔畫面高度的比例（libass 預設畫面高 288）
+燒字幕時限 = 2 * 3600  # 秒；比 錄影.py 的 SUBTITLE_TIMEOUT 短，逾時才由這裡收掉 ffmpeg，不會留在背景一直跑
 斷句符號 = "，。！？、；：,.!?;: "
 # 語音辨識在安靜片段常會憑空生出的句子（訓練資料裡的影片片尾），還有提示詞本身
 幻覺句 = ("字幕由", "字幕提供", "中文字幕志願者", "Amara", "請不吝", "點贊", "打賞支持", "明鏡與點點", "以下是繁體中文")
@@ -119,8 +120,12 @@ def 燒字幕(ffmpeg, 影片, srt路徑, 輸出, run=subprocess.run):
         shutil.copyfile(srt路徑, os.path.join(暫存, "sub.srt"))
         最後錯誤 = b""
         for 編碼器 in ("h264_nvenc", "libx264"):  # 沒有 NVIDIA 顯卡（筆電）就退回一般編碼
-            r = run(燒字幕指令(ffmpeg, 影片, "sub.srt", 輸出, 編碼器), cwd=暫存, capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                r = run(燒字幕指令(ffmpeg, 影片, "sub.srt", 輸出, 編碼器), cwd=暫存, capture_output=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=燒字幕時限)
+            except subprocess.TimeoutExpired:
+                最後錯誤 = "ffmpeg 太久沒做完".encode()
+                break
             if r.returncode == 0:
                 return
             最後錯誤 = r.stderr or b""

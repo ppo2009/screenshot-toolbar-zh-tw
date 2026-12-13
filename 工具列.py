@@ -214,7 +214,7 @@ def register_hotkeys(register=None):
 
 def _ps(cmd):
     return subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True,
-                          creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+                          errors="replace", timeout=30, creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
 
 
 def app_running(name):
@@ -434,6 +434,8 @@ class Toolbar(tk.Tk):
         self.bind("<<HotkeyFull>>", lambda e: self.capture_full())
         self.bind("<<HotkeyRec>>", lambda e: self.toggle_record())
         self.bind("<<HotkeyReload>>", lambda e: self.reload_ai())
+        self.event_queue = queue.Queue()  # 背景執行緒要主執行緒做的事（Tk 事件名稱）
+        self._poll_events()
         threading.Thread(target=self._hotkey_loop, daemon=True).start()
         self._start_tray()
         self.after(自動更新.FIRST_CHECK_MS, self._update_tick)
@@ -442,23 +444,26 @@ class Toolbar(tk.Tk):
         if leftovers:
             threading.Thread(target=self._recover_worker, args=(leftovers, self.auto_subtitle.get()), daemon=True).start()
 
+    def _poll_events(self):
+        """背景執行緒（快捷鍵、系統匣）只放佇列，這裡每 50 毫秒拿出來變成 Tk 事件。
+        讓它們自己呼叫 event_generate 的話：剛開時會丟例外、快捷鍵整組失效；關閉時會跟主執行緒互等（踩坑 82）"""
+        try:
+            while True:
+                self.event_generate(self.event_queue.get_nowait(), when="tail")
+        except queue.Empty:
+            pass
+        finally:
+            self.after(50, self._poll_events)
+
     def _start_tray(self):
         """右下角系統匣的截圖圖示（董事長 2026-12-08）：左鍵截圖、右鍵小選單。圖示在自己的執行緒收訊息，
-        選到的名稱先放進佇列、再丟一個 Tk 事件回主執行緒處理（跟全域快捷鍵同一招）；開不起來只記一行，工具列照常"""
+        選到的名稱放進佇列，由主執行緒來拿（跟全域快捷鍵同一招）；開不起來只記一行，工具列照常"""
         self.tray_queue = queue.Queue()
         self.bind("<<Tray>>", self._on_tray)
 
         def forward(name):
             self.tray_queue.put(name)
-            try:
-                self.event_generate("<<Tray>>", when="tail")
-            except Exception:
-                # 還沒進 mainloop（剛開）或已經在關：這一下作廢，不能留在佇列裡等下次點擊一起做（踩坑 77）
-                try:
-                    self.tray_queue.get_nowait()
-                except queue.Empty:
-                    pass
-                raise
+            self.event_queue.put("<<Tray>>")
         try:
             self.tray = TrayIcon(forward)
             if not self.tray.start():
@@ -946,9 +951,16 @@ class Toolbar(tk.Tk):
         self.reload_busy = True
         self.arrow.configure(text="⏳")
         self.reload_queue = queue.Queue()
-        threading.Thread(target=lambda: self.reload_queue.put(
-            ("ask", [a for a in apps if app_running(a)])), daemon=True).start()
+        threading.Thread(target=self._find_running_worker, args=(apps,), daemon=True).start()
         self.after(100, self._reload_poll)
+
+    def _find_running_worker(self, apps):
+        try:
+            found = ("ask", [a for a in apps if app_running(a)])
+        except Exception as ex:  # 一定要放結果進佇列，不然 reload_busy 永遠不會放下（踩坑 83）
+            log(f"查不到 Claude／Codex 有沒有開著：{ex!r}")
+            found = ("finish", [])
+        self.reload_queue.put(found)
 
     def _restart_worker(self, names):
         for name in names:
@@ -1028,9 +1040,9 @@ class Toolbar(tk.Tk):
         names = {HOTKEY_ID: "<<Hotkey>>", HOTKEY_FULL_ID: "<<HotkeyFull>>", HOTKEY_REC_ID: "<<HotkeyRec>>",
                  HOTKEY_RELOAD_ID: "<<HotkeyReload>>"}
         msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:  # 0＝結束、-1＝出錯
             if msg.message == 0x0312 and msg.wParam in names:  # WM_HOTKEY
-                self.event_generate(names[msg.wParam], when="tail")
+                self.event_queue.put(names[msg.wParam])
 
     def _show_open_editor(self):
         """編輯視窗沒關（常見是縮到工作列）時工具列在等它，按鈕會像壞掉；使用者按下去就把它叫回前面"""

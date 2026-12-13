@@ -118,13 +118,16 @@ def typing_fix_message(pairs) -> str:
     return f"✓ 已改：{shown}{more}（Ctrl+Z 復原）"
 
 
-def find_corrections(text: str, rules: dict) -> list:
-    """回傳 [(起始, 結束, 原文, 建議), ...] 按位置排序、不重疊"""
+def find_corrections(text: str, rules: dict, words=None) -> list:
+    """回傳 [(起始, 結束, 原文, 建議), ...] 按位置排序、不重疊。
+    words＝詞表：換了會拆壞旁邊常用詞的就不改（「所以經過」不能變「所已經過」，踩坑 80）"""
     hits = []
     for wrong, correct in rules.items():
         if wrong == correct:
             continue
         for m in re.finditer(re.escape(wrong), text):
+            if len(wrong) == len(correct) and 打字校對.breaks_real_word(text, m.start(), correct, words):
+                continue
             hits.append((m.start(), m.end(), wrong, correct))
     hits.sort(key=lambda x: (x[0], -(x[1] - x[0])))
     merged, last_end = [], -1
@@ -154,8 +157,9 @@ class ClipboardWatcher:
         """這段字是使用者確認過、自己要複製的：下一輪看到它不要再修"""
         self._last = text
 
-    def __init__(self, get_rules, on_corrected, on_error, get_seq=keys_win.clipboard_sequence):
+    def __init__(self, get_rules, on_corrected, on_error, get_seq=keys_win.clipboard_sequence, get_words=lambda: None):
         self._get_rules = get_rules
+        self._get_words = get_words   # 詞表：會拆壞常用詞的不改
         self._on_corrected = on_corrected   # callback(原文, 修正後, 修正數)
         self._on_error = on_error
         self._get_seq = get_seq
@@ -203,7 +207,7 @@ class ClipboardWatcher:
                     if text and text != self._last and text.strip():
                         self._last = text
                         rules = self._get_rules()
-                        corrections = find_corrections(text, rules)
+                        corrections = find_corrections(text, rules, self._get_words())
                         if corrections:
                             fixed = apply_all(text, corrections)
                             if self._write_clipboard(fixed):
@@ -373,10 +377,11 @@ class TextPanel(tk.Frame):
             get_rules=lambda: 打字校對.sure_rules(self._current_rules()),
             on_corrected=self._on_corrected,
             on_error=lambda ex: None,
+            get_words=lambda: self._typing.words.get(),
         )
-        self._watcher.start()
         self._learner = 錯字學習.TypoLearner(self._learner_chat, self._notify_q.put)
         self._typing = 打字監看.TypingWatcher(self._current_rules, self._on_typing_fixed, self._learner.self_fixed)
+        self._watcher.start()  # 要用到 _typing 的詞表，等它建好才開始
         self._typing.start()
         self._learner.start()
 

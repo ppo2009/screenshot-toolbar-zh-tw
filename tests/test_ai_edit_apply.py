@@ -166,36 +166,41 @@ def _fake_editor(base, ops, stack):
     ed = SimpleNamespace(base=base, ops=ops, _undo_stack=stack, selected_idx=None, refits=0)
     ed.redraw = lambda: None
     ed._refit_canvas = lambda: setattr(ed, "refits", ed.refits + 1)
+    ed._snapshot = lambda: mod.Editor._snapshot(ed)
+    ed._remember = lambda snapshot=None: mod.Editor._remember(ed, snapshot)
     return ed
 
 
+def _op(name):
+    return {"kind": "rect", "box": (1, 1, 20, 20), "color": "#FF3B30", "width": 3, "name": name}
+
+
+def _names(ed):
+    return [op["name"] for op in ed.ops]
+
+
 def test_undo_removes_whole_ai_annotation_batch():
-    ed = _fake_editor(_img(), ["手1", "AI1", "AI2", "AI3"], [("ops", 1, 4)])
+    """一次套用記一筆，所以整批一起復原；再按一次才撤到更早的"""
+    ed = _fake_editor(_img(), [], [])
+    ed._remember()
+    ed.ops.append(_op("手1"))
+    ed._remember()
+    ed.ops = ed.ops + [_op("AI1"), _op("AI2"), _op("AI3")]
     mod.Editor.undo(ed)
-    assert ed.ops == ["手1"]
+    assert _names(ed) == ["手1"]
     mod.Editor.undo(ed)
     assert ed.ops == []
-
-
-def test_undo_pops_manual_op_drawn_after_ai_batch_first():
-    """AI 加了 3 個、之後手動畫 1 筆：第一次復原只撤手動那筆，第二次才撤整批"""
-    ed = _fake_editor(_img(), ["AI1", "AI2", "AI3", "手1"], [("ops", 0, 3)])
-    mod.Editor.undo(ed)
-    assert ed.ops == ["AI1", "AI2", "AI3"]
-    mod.Editor.undo(ed)
+    mod.Editor.undo(ed)  # 沒有紀錄了：什麼都不做
     assert ed.ops == []
 
 
 def test_undo_restores_base_after_ai_crop():
     old_base, new_base = _img(100, 80), _img(50, 40)
-    ed = _fake_editor(new_base, [], [("base", old_base, ["舊標注"], 0)])
+    ed = _fake_editor(old_base, [_op("舊標注")], [])
+    ed._remember()
+    ed.base, ed.ops = new_base, []
     mod.Editor.undo(ed)
-    assert ed.base is old_base and ed.ops == ["舊標注"]
+    assert ed.base is old_base and _names(ed) == ["舊標注"]
     assert ed.refits == 1, "尺寸變回來要重算畫布"
 
 
-def test_undo_drops_stale_batch_after_manual_delete():
-    """批次裡的標注被手動刪掉後，紀錄對不上就丟棄，改成一筆一筆撤"""
-    ed = _fake_editor(_img(), ["AI1", "AI2"], [("ops", 0, 3)])
-    mod.Editor.undo(ed)
-    assert ed.ops == ["AI1"] and ed._undo_stack == []

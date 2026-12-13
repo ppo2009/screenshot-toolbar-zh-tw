@@ -35,6 +35,7 @@ def test_save_as_includes_uncommitted_text(tmp_path, monkeypatch):
     editor = object.__new__(mod.Editor)
     editor.base = Image.new("RGB", (160, 80), "white")
     editor.ops = []
+    editor._undo_stack = []
     editor.color = "#FF0000"
     editor.width = 6
     editor._text_img_pos = (5, 5)

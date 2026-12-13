@@ -5,7 +5,7 @@ import os
 import threading
 import tkinter as tk
 from datetime import datetime
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 import claude_ai  # AI 看圖、改圖（和文字修正共用）
 from PIL import Image, ImageTk
@@ -18,6 +18,8 @@ from 螢幕視窗 import cursor_monitor_info, dark_title_bar_soon, monitor_dpi_a
 
 user32 = ctypes.windll.user32
 SAVE_DIR = os.path.join(os.path.expanduser("~"), "Pictures", "截圖")  # 截圖自動存檔、另存新檔的預設資料夾
+UNDO_MAX = 100   # 最多能復原幾步
+UNDO_BASES = 10  # 復原紀錄裡最多留幾張不同的底圖（修圖一次換一張）
 
 
 # 畫圖、修圖搬到 圖片標注.py（2026-11-14 拆檔第 1 批）
@@ -42,7 +44,8 @@ class Editor(tk.Toplevel):
         self.selected_idx = None        # 選取工具：目前選中的 op index
         self._sel_drag_last = None      # 選取工具：上一個拖曳位置（圖像座標）
         self._sel_resize_handle = None  # 選取工具：正在拖曳的角落控制點
-        self._undo_stack = []  # AI 批次復原：("ops", 起點, 加完長度) 或 ("base", 舊底圖, 舊標注, 加完長度)
+        self._sel_changed = False       # 選取工具：這次拖曳記過復原了沒
+        self._undo_stack = []  # 復原紀錄：每次動手前的（底圖, 標注）
 
         self.title("截圖編輯")
         self.configure(bg=self.BG)
@@ -266,7 +269,15 @@ class Editor(tk.Toplevel):
         self._text_win = self.canvas.create_window(cx, cy, window=entry, anchor="nw", tags="text_entry")
         self.update_idletasks()  # 確保 widget 已 map 後再搶焦點，否則第二次 focus_force 會被舊 widget 清除事件覆蓋
         entry.focus_force()
+        entry.bind("<<Modified>>", lambda e: self._fit_text_height(entry))
         # 不用 FocusOut：中文輸入法切換時會誤觸，改成點畫面或換工具才確認
+
+    @staticmethod
+    def _fit_text_height(entry):
+        """換行就長高，前一行才不會捲到看不見；打字、貼上、刪除都會觸發"""
+        lines = int(entry.index("end-1c").split(".")[0])
+        entry.configure(height=min(8, lines))
+        entry.edit_modified(False)  # 不歸零的話只會通知第一次
 
     def _commit_text(self):
         entry = getattr(self, '_text_entry', None)
@@ -280,6 +291,7 @@ class Editor(tk.Toplevel):
         except Exception:
             pass  # 輸入框已經被關掉（換工具、視窗關閉）就不用再刪
         if text:
+            self._remember()
             self.ops.append({"kind": "text", "pos": self._text_img_pos, "text": text,
                              "color": self.color, "size": self.TEXT_SIZES[self.width]})
             self.redraw()
@@ -296,11 +308,13 @@ class Editor(tk.Toplevel):
                 if h:
                     self._sel_resize_handle = h
                     self._sel_drag_last = p
+                    self._sel_changed = False
                     return
             idx = self._hit_test(p[0], p[1])
             self.selected_idx = idx
             self._sel_resize_handle = None
             self._sel_drag_last = p if idx is not None else None
+            self._sel_changed = False
             self.redraw()
             return
         if self.tool == "text":
@@ -310,6 +324,7 @@ class Editor(tk.Toplevel):
             self._start_inline_text(e.x, e.y, p)
             return
         if self.tool == "step":  # 點一下就放下一個號碼，不用拖
+            self._remember()
             self.ops.append({"kind": "step", "pos": p, "n": next_step_number(self.ops), "color": self.color,
                              "r": STEP_RADIUS[self.width]})
             self.redraw()
@@ -322,6 +337,9 @@ class Editor(tk.Toplevel):
                 p = self.to_img(e)
                 dx = p[0] - self._sel_drag_last[0]
                 dy = p[1] - self._sel_drag_last[1]
+                if not self._sel_changed:  # 一次拖曳只記一筆，而且真的有動才記
+                    self._remember()
+                    self._sel_changed = True
                 if getattr(self, '_sel_resize_handle', None):
                     self._resize_op(self.selected_idx, self._sel_resize_handle, dx, dy)
                 else:
@@ -384,6 +402,7 @@ class Editor(tk.Toplevel):
             if abs(x1 - x0) + abs(y1 - y0) < 6:
                 return
             new = {"kind": "arrow", "line": (x0, y0, x1, y1), "color": op["color"], "width": op["width"]}
+        self._remember()
         self.ops.append(new)
         self.redraw()
 
@@ -409,25 +428,25 @@ class Editor(tk.Toplevel):
                                                  fill="#06C755", outline="white",
                                                  tags="sel_overlay")
 
+    def _snapshot(self):
+        # 標注要各複製一份：移動、縮放是直接改原本那個 dict
+        return self.base, [dict(op) for op in self.ops]
+
+    def _remember(self, snapshot=None):
+        """動手前先記下現在的樣子，Ctrl+Z 就退回來。不能用標注數量對帳：刪掉再畫，數量會剛好一樣（踩坑 81）"""
+        self._undo_stack.append(snapshot or self._snapshot())
+        del self._undo_stack[:-UNDO_MAX]
+        while len({id(base) for base, _ in self._undo_stack}) > UNDO_BASES:  # 4K 底圖一張約 24 MB
+            self._undo_stack.pop(0)
+
     def undo(self):
-        # 清掉已經對不上的 AI 紀錄（例如批次裡的標注被手動刪掉）
-        while self._undo_stack and self._undo_stack[-1][-1] > len(self.ops):
-            self._undo_stack.pop()
-        entry = self._undo_stack[-1] if self._undo_stack else None
-        if entry and entry[-1] == len(self.ops):
-            self._undo_stack.pop()
-            if entry[0] == "ops":
-                del self.ops[entry[1]:]
-            else:
-                _, old_base, old_ops, _ = entry
-                size_changed = old_base.size != self.base.size
-                self.base, self.ops = old_base, old_ops
-                if size_changed:
-                    self._refit_canvas()
-        elif self.ops:
-            self.ops.pop()
-        else:
+        if not self._undo_stack:
             return
+        old_base, old_ops = self._undo_stack.pop()
+        size_changed = old_base.size != self.base.size
+        self.base, self.ops = old_base, old_ops
+        if size_changed:
+            self._refit_canvas()
         self.selected_idx = None
         self.redraw()
 
@@ -565,6 +584,7 @@ class Editor(tk.Toplevel):
         if getattr(self, '_text_entry', None):
             return
         if self.tool == "select" and self.selected_idx is not None and 0 <= self.selected_idx < len(self.ops):
+            self._remember()
             self.ops.pop(self.selected_idx)
             self.selected_idx = None
             self.redraw()
@@ -700,21 +720,18 @@ class Editor(tk.Toplevel):
 
     def _apply_actions(self, actions, who):
         """把標注／修圖動作套到圖上，整批記進復原紀錄；who 是「AI」或「本機」"""
-        old_base, old_ops = self.base, list(self.ops)
+        before = self._snapshot()
+        old_base = self.base
         try:
             new_base, new_ops = apply_ai_actions(self.base, self.ops, actions)
             render_ops(new_base, new_ops)  # 先試畫一次，畫不出來就不套用
         except Exception as ex:
             self.title(f"截圖編輯　✗ {who}的動作套用失敗：{ex}"[:80])
             return
-        if new_base is old_base:
-            self._undo_stack.append(("ops", len(old_ops), len(new_ops)))
-            self.ops = new_ops
-        else:
-            self.base, self.ops = new_base, new_ops
-            self._undo_stack.append(("base", old_base, old_ops, len(new_ops)))
-            if new_base.size != old_base.size:
-                self._refit_canvas()
+        self._remember(before)
+        self.base, self.ops = new_base, new_ops
+        if new_base.size != old_base.size:
+            self._refit_canvas()
         self.selected_idx = None
         self.redraw()
         self._ai_entry.delete(0, "end")
@@ -743,13 +760,22 @@ class Editor(tk.Toplevel):
     # --- 結束 ---
     def save_as(self):
         self._commit_text()
-        os.makedirs(SAVE_DIR, exist_ok=True)
+        try:
+            os.makedirs(SAVE_DIR, exist_ok=True)
+        except OSError as ex:  # 預設資料夾建不起來，還是可以自己選別的地方
+            log(f"截圖資料夾建不起來：{ex!r}")
         path = filedialog.asksaveasfilename(parent=self, initialdir=SAVE_DIR, defaultextension=".png",
                                             initialfile=datetime.now().strftime("截圖_%Y%m%d_%H%M%S.png"),
                                             filetypes=[("PNG 圖片", "*.png"), ("JPG 圖片", "*.jpg")])
-        if path:
+        if not path:
+            return
+        try:
             render_ops(self.base, self.ops).save(path)
-            self.title("截圖編輯　✓ 已另存")
+        except (OSError, ValueError) as ex:  # 資料夾不見、硬碟滿、沒權限、副檔名認不得；不說的話會以為存好了（踩坑 84）
+            log(f"編輯畫面另存失敗：{path}：{ex!r}")
+            messagebox.showerror(parent=self, title="截圖編輯", message=f"另存失敗，圖沒有存起來：\n{path}\n\n原因：{ex}")
+            return
+        self.title("截圖編輯　✓ 已另存")
 
     def _is_foreground(self):
         try:
@@ -782,16 +808,24 @@ class Editor(tk.Toplevel):
         if not self._is_foreground():
             log(f"編輯視窗忽略 Enter：不是前景視窗（元件={e.widget}）")
             return "break"
+        if isinstance(e.widget, (tk.Entry, tk.Text)):
+            return None  # 在打文字標注：Enter 是換行，不是完成（規格第 4 節第 5 條）
         self.finish()
         return "break"
 
     def finish(self):
         self._commit_text()
         img = render_ops(self.base, self.ops)
-        self.destroy()
+        self._close()
         self.on_done(img)
 
     def cancel(self):
         self._text_entry = None
-        self.destroy()
+        self._close()
         self.on_done(None)
+
+    def _close(self):
+        """關視窗並馬上放掉大圖：視窗和按鈕互相參照，等循環回收要很久（踩坑 70）"""
+        self.destroy()
+        self._undo_stack.clear()
+        self.base = self.photo = None

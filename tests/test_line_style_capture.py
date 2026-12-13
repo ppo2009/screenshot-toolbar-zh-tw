@@ -313,7 +313,7 @@ def test_ai_box_mosaic_still_works():
 def test_tool_makes_brush_strokes_not_boxes():
     ed = SimpleNamespace(tool="mosaic", cur={"kind": "mosaic", "start": (10, 10), "points": [(10, 10), (40, 40)],
                                              "color": "#FF3B30", "width": 6}, temp=None, ops=[], redraw=Mock(),
-                         canvas=Mock(), to_img=lambda e: (40, 40))
+                         canvas=Mock(), to_img=lambda e: (40, 40), _remember=Mock())
     mod.Editor.release(ed, None)
     assert ed.ops[0]["kind"] == "mosaic_pen" and ed.ops[0]["points"] == [(10, 10), (40, 40)]
     ed.redraw.assert_called_once_with()

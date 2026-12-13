@@ -57,7 +57,7 @@ class FakeProc:
         self.sent = data
         self.returncode = 0
         with open(self.args[-1], "wb") as f:
-            f.write(b"video")
+            f.write(b"video" * 400)  # 1024 位元組以下會被當成沒錄到畫面
         return b"", b""
 
     def kill(self):
@@ -177,7 +177,7 @@ def test_stop_merges_computer_sound_and_cleans_temp(fake_env):
 def test_mux_failure_still_saves_video_without_sound(fake_env):
     r = _recorder(mux_ok=False)
     path = r.start((100, 200, 900, 650))
-    assert r.stop() == path and open(path, "rb").read() == b"video"
+    assert r.stop() == path and open(path, "rb").read() == b"video" * 400
     assert list((fake_env / "tmp").iterdir()) == []
 
 
@@ -187,7 +187,7 @@ def test_sound_failure_still_records_video(fake_env):
     r = _recorder(runs=runs)
     path = r.start((100, 200, 900, 650))
     assert r.is_recording() and r.audio is None
-    assert r.stop() == path and runs == [] and open(path, "rb").read() == b"video"
+    assert r.stop() == path and runs == [] and open(path, "rb").read() == b"video" * 400
 
 
 def test_find_microphone_reads_dshow_list():
@@ -240,7 +240,7 @@ def test_microphone_only_when_computer_sound_fails(fake_env):
     r = _recorder(runs=runs, devices=WITH_MIC)
     path = r.start((100, 200, 900, 650))
     assert r.stop() == path and runs == []  # 畫面檔裡已經有麥克風，直接存
-    assert open(path, "rb").read() == b"video"
+    assert open(path, "rb").read() == b"video" * 400
 
 
 def test_record_args_with_mic_map_video_and_mic():

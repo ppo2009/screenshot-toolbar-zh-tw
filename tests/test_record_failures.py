@@ -31,7 +31,7 @@ class Proc:
     def communicate(self, data=None, timeout=None):
         if self.writes:
             with open(self.args[-1], "wb") as f:
-                f.write(b"video")
+                f.write(b"video" * 400)  # 1024 位元組以下會被當成沒錄到畫面
         if self.hang:
             raise subprocess.TimeoutExpired("ffmpeg", timeout)
         self.returncode = 0

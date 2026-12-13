@@ -18,7 +18,7 @@ def _keep_real_logs_clean(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _keep_real_videos_clean(monkeypatch, tmp_path):
+def _keep_real_videos_clean(monkeypatch, tmp_path, tmp_path_factory):
     """測試錄的假影片不能進董事長真的「影片」資料夾（踩坑 60：測試替換錯對象時，假檔寫進了 C:\\Users\\ai\\Videos）"""
     import 錄影
     monkeypatch.setattr(錄影, "VIDEO_DIR", str(tmp_path / "Videos_保護"))
@@ -26,6 +26,9 @@ def _keep_real_videos_clean(monkeypatch, tmp_path):
     # 工具列.py 自己那份 SAVE_DIR 是載入時抄過去的，各測試檔還是要自己替換 mod.SAVE_DIR
     import 編輯畫面
     monkeypatch.setattr(編輯畫面, "SAVE_DIR", str(tmp_path / "Pictures_保護"))
+    import 螢幕視窗  # 截完會在桌面放一份：測試的假圖不能跑到真的桌面
+    desktop = tmp_path_factory.mktemp("桌面")  # 不放在 tmp_path 裡：有的測試會檢查那裡是空的
+    monkeypatch.setattr(螢幕視窗, "desktop_folder", lambda: str(desktop))
 
 
 @pytest.fixture(autouse=True)

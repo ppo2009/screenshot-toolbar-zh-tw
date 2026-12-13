@@ -64,6 +64,7 @@ def make_toolbar():
     toolbar.edit_tool_next = None
     toolbar.ocr_show_next = False
     toolbar.save_file = SimpleNamespace(get=lambda: True)
+    toolbar.save_desktop = SimpleNamespace(get=lambda: False)  # 桌面那份在 test_desktop_copy.py 測
     toolbar.hide_on_capture = SimpleNamespace(get=lambda: False)
     toolbar.flash = Mock()
     toolbar.withdraw = Mock()

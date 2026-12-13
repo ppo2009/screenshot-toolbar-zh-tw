@@ -42,6 +42,14 @@ def monitor_info_at(x, y):
     return info
 
 
+def desktop_folder():
+    """桌面的實際位置：開了 OneDrive 備份的電腦，桌面不在「使用者資料夾\\Desktop」"""
+    buf = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) != 0:  # CSIDL_DESKTOPDIRECTORY
+        raise OSError("找不到桌面資料夾")
+    return buf.value
+
+
 def dont_steal_focus(window):
     """提示小視窗不拿走焦點、不出現在工作列和 Alt+Tab：董事長在別的程式打字時，跳提示不能打斷他。
     要在視窗還藏著（withdraw）的時候呼叫"""

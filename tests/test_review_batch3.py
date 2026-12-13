@@ -650,9 +650,10 @@ def test_full_screen_without_sound_device_is_not_a_failure(monkeypatch):
     monkeypatch.setattr(mod.winsound, "MessageBeep", no_sound)
     monkeypatch.setattr(mod, "grab_cursor_monitor", lambda: "圖")
     tb = SimpleNamespace(_store_capture=Mock(return_value=True), save_file=SimpleNamespace(get=lambda: False), btn="鈕",
+                         save_desktop=SimpleNamespace(get=lambda: False),
                          flash=Mock(), attributes=Mock(), busy=True)
     mod.Toolbar._grab_full(tb)
-    tb._store_capture.assert_called_once_with("圖", False, "鈕")  # 「同時存成 PNG 檔」關掉就不存
+    tb._store_capture.assert_called_once_with("圖", False, "鈕", desktop=False)  # 「同時存成 PNG 檔」關掉就不存
     tb.flash.assert_not_called()
 
 

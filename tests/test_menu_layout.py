@@ -29,6 +29,7 @@ MAIN = [("command", "✂ 截圖", "Ctrl+Shift+S"),
         ("separator", "", ""),
         ("checkbutton", "截圖時隱藏此工具列", ""),
         ("checkbutton", "同時存成 PNG 檔", ""),
+        ("checkbutton", "同時存一份到桌面", ""),
         ("checkbutton", "錄完自動加中文字幕", ""),
         ("command", "📁 開啟截圖資料夾", ""),
         ("command", "📁 開啟影片資料夾", ""),
@@ -56,7 +57,8 @@ def toolbar():
     for name in ("capture", "capture_later", "capture_full", "record_button", "toggle_record", "reload_ai", "open_folder",
                  "read_webpage", "_toggle_pin", "_confirm_exit"):
         setattr(root, name, Mock(name=name))
-    root.hide_on_capture, root.save_file, root.auto_subtitle, root._pin_var = (tk.BooleanVar(root) for _ in range(4))
+    for name in ("hide_on_capture", "save_file", "save_desktop", "auto_subtitle", "_pin_var"):
+        setattr(root, name, tk.BooleanVar(root))
     root.text_tools = None
     mod.Toolbar._build_menu(root)
     yield root
@@ -120,7 +122,8 @@ def test_text_tools_submenu_goes_in_the_tools_group():
         for name in ("capture", "capture_later", "capture_full", "record_button", "toggle_record", "reload_ai",
                      "open_folder", "read_webpage", "_toggle_pin", "_confirm_exit"):
             setattr(root, name, Mock())
-        root.hide_on_capture, root.save_file, root.auto_subtitle, root._pin_var = (tk.BooleanVar(root) for _ in range(4))
+        for name in ("hide_on_capture", "save_file", "save_desktop", "auto_subtitle", "_pin_var"):
+            setattr(root, name, tk.BooleanVar(root))
         root.text_tools = Mock(add_menu_items=lambda menu: menu.add_cascade(label="✍ 文字修正", menu=tk.Menu(menu)))
         mod.Toolbar._build_menu(root)
         labels = [lb for _, lb, _ in entries(root.menu)]

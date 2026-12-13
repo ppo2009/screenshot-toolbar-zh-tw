@@ -67,13 +67,14 @@ MOD_NOREPEAT = 0x4000
 VK_F5 = 0x74
 
 
-def save_capture_image(img):
-    os.makedirs(SAVE_DIR, exist_ok=True)
+def save_capture_image(img, folder=None):
+    folder = folder or SAVE_DIR
+    os.makedirs(folder, exist_ok=True)
     stem = datetime.now().strftime("截圖_%Y%m%d_%H%M%S_%f")
     sequence = 0
     while True:
         suffix = f"_{sequence}" if sequence else ""
-        path = os.path.join(SAVE_DIR, f"{stem}{suffix}.png")
+        path = os.path.join(folder, f"{stem}{suffix}.png")
         try:
             output = open(path, "xb")
         except FileExistsError:
@@ -315,6 +316,7 @@ class Toolbar(tk.Tk):
                        highlightcolor=TOOLBAR_BORDER)
         self.hide_on_capture = tk.BooleanVar(value=True)
         self.save_file = tk.BooleanVar(value=True)
+        self.save_desktop = tk.BooleanVar(value=True)  # 截完桌面也放一份（董事長 2026-12-13）
         self.edit_next = False  # 這次框選完要不要開編輯視窗（只有選單「截圖後編輯」會設成 True）
         self.busy = False
 
@@ -423,6 +425,7 @@ class Toolbar(tk.Tk):
         m.add_separator()
         m.add_checkbutton(label="截圖時隱藏此工具列", variable=self.hide_on_capture)
         m.add_checkbutton(label="同時存成 PNG 檔", variable=self.save_file)
+        m.add_checkbutton(label="同時存一份到桌面", variable=self.save_desktop)
         m.add_checkbutton(label="錄完自動加中文字幕", variable=self.auto_subtitle)
         m.add_command(label="📁 開啟截圖資料夾", command=self.open_folder)
         m.add_command(label="📁 開啟影片資料夾", command=lambda: os.startfile(VIDEO_DIR))
@@ -1159,7 +1162,7 @@ class Toolbar(tk.Tk):
     def _grab_full(self):
         try:
             img = grab_cursor_monitor()
-            if self._store_capture(img, self.save_file.get(), self.btn):
+            if self._store_capture(img, self.save_file.get(), self.btn, desktop=self.save_desktop.get()):
                 try:
                     winsound.MessageBeep(winsound.MB_OK)
                 except RuntimeError:
@@ -1305,21 +1308,36 @@ class Toolbar(tk.Tk):
         self._editor = None
         if img is None:
             return
-        self._store_capture(img, self.save_file.get())
+        self._store_capture(img, self.save_file.get(), desktop=self.save_desktop.get())
 
-    def _store_capture(self, img, save_file, label=None):
+    def _store_capture(self, img, save_file, label=None, desktop=False):
+        """放進剪貼簿；save_file＝存到「圖片\\截圖」，desktop＝桌面也放一份。其中一份存不成，不影響其他的"""
         try:
             copied = copy_image_to_clipboard(img, self.winfo_id())
         except Exception:
             copied = False
-        saved = False
+        path, failed = None, []
         if save_file:
             try:
-                save_capture_image(img)
+                path = save_capture_image(img)
+            except OSError as ex:
+                failed.append("截圖資料夾")
+                log(f"截圖存檔失敗（截圖資料夾）：{ex!r}")
+        saved = path is not None
+        if desktop:
+            try:
+                folder = 螢幕視窗.desktop_folder()
+                if path:  # 直接複製剛存好的檔，大圖不用再壓一次
+                    shutil.copyfile(path, os.path.join(folder, os.path.basename(path)))
+                else:
+                    save_capture_image(img, folder)
                 saved = True
-            except OSError:
-                pass
-        if save_file and not saved:
+            except OSError as ex:
+                failed.append("桌面")
+                log(f"截圖存檔失敗（桌面）：{ex!r}")
+        if failed and saved:
+            text = f"{'✓ 已複製' if copied else '✗ 複製失敗'}，{failed[0]}沒存到"
+        elif failed:
             text = "✓ 已複製，存檔失敗" if copied else "✗ 複製及存檔失敗"
         elif copied:
             text = "✓ 已複製並存檔" if saved else "✓ 已複製"

@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime
 
-import loopback_audio  # 錄電腦播出來的聲音（套件在 lib 資料夾，主程式已經把它放進搜尋路徑）
+import loopback_audio  # 錄電腦播出來的聲音（自己寫的，放在旁邊；lib 只放 pip 裝的套件，會整個被換掉，踩坑 98）
 import process_win  # 子程序的壽命綁在工具列身上
 import 本機設定
 from 工具紀錄 import log
